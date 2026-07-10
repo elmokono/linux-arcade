@@ -65,6 +65,7 @@ copy_selected_files "$USER_HOME/.local/share/PCSX2"
 copy_selected_files "$USER_HOME/.config/autostart"
 copy_selected_files "$USER_HOME/.config/systemd/user"
 copy_selected_files "$USER_HOME/.config/wireplumber"
+copy_selected_files "$USER_HOME/.config/esbgm"
 
 # Login/frontend shell configuration.
 copy_path "$USER_HOME/.xinitrc"

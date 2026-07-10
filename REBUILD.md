@@ -5,7 +5,7 @@ Guía para reconstruir esta máquina partiendo de un Debian recién instalado. C
 para que ese flujo *arranque* en una instalación nueva: paquetes, autologin/kiosko, red, audio, y los
 fixes puntuales que se fueron aplicando.
 
-Última actualización: backup `backups/arcade-config-backup-20260710-141935.tar.gz` (ver más abajo).
+Última actualización: backup `backups/arcade-config-backup-20260710-165329.tar.gz` (ver más abajo).
 
 ---
 
@@ -111,6 +111,42 @@ cambiar si se reparticiona). Después: `sudo mkdir -p /mnt/hdd && sudo mount -a`
 Restaurar las configs de estas apps (retroarch.cfg, gamelists, controllers, Cemu/PCSX2 configs)
 desde el backup de la sección 8 en vez de rehacerlas a mano.
 
+## 5.1 Cemu — 2 jugadores (Twin USB Gamepad) y volumen
+
+Instalado en `/home/daniel/emulators/cemu/Cemu_2.6/Cemu` (no AppImage), con symlink
+`/usr/local/bin/cemu`. Config de usuario en `~/.config/Cemu/` (`settings.xml` +
+`controllerProfiles/`), **no** en la carpeta del instalador — restaurar esa ruta desde el backup
+alcanza para recuperar todo lo de acá abajo.
+
+**Los 2 controles físicos son el mismo hardware** ("Twin USB Gamepad", vendor/product
+`0810:e001`), conectados como dos dispositivos USB separados (`js0`/`event6` y `js1`/`event7` en
+esta sesión — el número de `eventN` puede correrse entre reinicios, guiarse por
+`grep -B5 js0 /proc/bus/input/devices`, no asumir el número).
+
+Dos problemas encontrados y su causa real (no es un problema del hardware en sí):
+
+1. **El 2do control no respondía en Mario Kart 8** (sí andaba en Donkey Kong Tropical Freeze).
+   Causa: en `controllerProfiles/controller1.xml` (slot del jugador 2) el `<type>` estaba en
+   `Wii U GamePad` — la Wii U real solo soporta **un** GamePad a la vez (es el control con
+   pantalla), tener dos es inválido. DKCTF no lo valida y por eso "andaba"; Mario Kart 8 sí lo
+   valida y descarta el input. Fix: `<type>Wii U Pro Controller</type>` para el slot 2 (el slot 1
+   se dejó como estaba).
+
+2. **Después de ese cambio, el direccional del jugador 2 quedó invertido** (arriba↔abajo,
+   izquierda↔derecha). Causa: los IDs de `<mapping>` en Cemu **no son universales entre tipos de
+   control** — el mismo número de mapping puede representar un botón físico distinto según si el
+   slot es `Wii U GamePad` o `Wii U Pro Controller`. Copiar el XML de mapeo del jugador 1 tal cual
+   (aunque sea el mismo hardware) no alcanza si cambiaste el `<type>`, porque el archivo de origen
+   fue grabado bajo la semántica del tipo viejo.
+   **Fix correcto: reconfigurar el direccional desde la UI de Cemu** (`Input Settings` → controller
+   2 → click en cada dirección y presionarla en el stick), no editar el XML a mano — así Cemu graba
+   los IDs correctos para el tipo actual. Los dos controles terminaron en `Wii U Pro Controller`.
+
+3. **Volumen bajo**: `~/.config/Cemu/settings.xml` → `<TVVolume>` de 50 (default) a 100.
+   ⚠️ Si Cemu está abierto mientras se edita el archivo, al cerrarlo normalmente puede
+   reescribir el valor viejo desde memoria — subirlo también desde **Options → Audio Settings →
+   TV Volume** dentro de Cemu para que quede consistente.
+
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
 Cadena completa: **tty1 autologin → `.bash_profile` ejecuta `startx` → `.xinitrc` levanta
@@ -215,6 +251,58 @@ sed -i 's/mixer.init()/mixer.init(buffer=4096)/' "$PKG_DIR/music_player.py"
 Después reiniciar el proceso (matar el `esbgm` corriendo; el autostart de la sección 6.d lo vuelve
 a levantar, o lanzarlo manualmente).
 
+### 7.5 `es-bgm`: reconocer Cemu, PCSX2 y Steam como emulador
+
+`es-bgm` decide si pausar la música comparando el nombre exacto de proceso (`psutil` `.name()`,
+sensible a mayúsculas) contra una lista fija (`emulator_names`) que por default solo trae
+emuladores retro clásicos (RetroArch, MAME, etc.) — **no incluía Cemu ni PCSX2** (Steam ya se había
+agregado en algún momento anterior), así que la música seguía sonando al abrir esos.
+
+**⚠️ Ojo con la ruta de la config — trampa en la que caí:** el paquete pip se llama `es-bgm` y el
+módulo Python `bgm`, pero el `appname` que usa internamente (`bgm/__init__.py`,
+`confuse.Configuration("esbgm", __name__)`) es **`esbgm`**. La config real de usuario vive en:
+```
+~/.config/esbgm/config.yaml
+```
+**No** en `~/.config/bgm/` — ese path no lo lee nadie, es fácil asumirlo mal por el nombre del
+módulo/paquete. Este archivo ya se auto-generó la primera vez que corrió `esbgm` (confuse vuelca ahí
+todos los defaults) y **además ya estaba personalizado** antes de esta sesión:
+```yaml
+musicdir: /mnt/hdd/music
+restart: no
+mainprocess: es-de
+```
+(`mainprocess` está en minúscula porque así se llama el proceso real de ES-DE — ver `ps aux`, no
+"emulationstatio" como en el default del paquete). Como `confuse` reemplaza listas enteras en vez de
+mezclarlas, cualquier edición de `emulator_names` tiene que partir de este archivo ya existente, no
+de crear uno nuevo copiando el default del paquete.
+
+Nombres de proceso reales verificados en esta máquina (no son los nombres de los ejecutables/AppImage,
+son lo que reporta `psutil`/`/proc/PID/comm`):
+- Cemu → `Cemu` (ejecutable nativo, se agregó también `cemu` en minúscula por las dudas)
+- PCSX2 (AppImage `pcsx2-v2.6.3-linux-appimage-x64-Qt.AppImage`) → `pcsx2-qt` (confirmado extrayendo
+  el AppImage con `--appimage-extract`, sin ejecutarlo)
+- Steam (`steam-launcher` de Debian, `/usr/games/steam`) → `steam` (el wrapper termina ejecutando el
+  cliente nativo, que en cualquier instalación Linux de Steam se reporta como `steam`; esta entrada
+  ya estaba en el archivo antes de esta sesión)
+
+Agregado al final de `emulator_names` en `~/.config/esbgm/config.yaml`:
+```yaml
+  - steam
+  - Cemu
+  - cemu
+  - pcsx2-qt
+```
+Reiniciar `esbgm` después de editarlo (matar el proceso Python — cuidado, a veces no muere con
+`kill` simple y hace falta `kill -9`; el autostart de la sección 6.d lo relanza solo, o lanzarlo a
+mano con `setsid nohup /home/daniel/.local/bin/esbgm >/tmp/esbgm.log 2>&1 </dev/null &` para que no
+quede atado a la sesión SSH).
+
+Si en el futuro se agrega otro emulador/launcher no-retro y la música no se pausa, el diagnóstico es
+el mismo: confirmar que se está editando `~/.config/esbgm/config.yaml` (no `~/.config/bgm/`),
+chequear el nombre real del proceso (`ps aux | grep -i <nombre>` mientras corre, o extraer el
+AppImage con `--appimage-extract` sin ejecutarlo) y agregarlo a la lista.
+
 ### 7.4 CPU: gobernador `performance`
 
 El N95 solo soporta gobernadores `performance`/`powersave` (sin `schedutil`/`ondemand`); en
@@ -244,7 +332,7 @@ Este repo mantiene backups periódicos de configuración generados por
 config del arcade en sí). El más reciente:
 
 ```
-backups/arcade-config-backup-20260710-141935.tar.gz
+backups/arcade-config-backup-20260710-165329.tar.gz
 ```
 
 Incluye (además de retroarch/ES-DE/Cemu/PCSX2/samba/fstab/systemd de siempre): `~/.config/wireplumber`,
