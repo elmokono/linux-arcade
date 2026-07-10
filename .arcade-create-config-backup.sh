@@ -64,12 +64,14 @@ copy_selected_files "$USER_HOME/.var/app/net.pcsx2.PCSX2/config/PCSX2"
 copy_selected_files "$USER_HOME/.local/share/PCSX2"
 copy_selected_files "$USER_HOME/.config/autostart"
 copy_selected_files "$USER_HOME/.config/systemd/user"
+copy_selected_files "$USER_HOME/.config/wireplumber"
 
 # Login/frontend shell configuration.
 copy_path "$USER_HOME/.xinitrc"
 copy_path "$USER_HOME/.xsession"
 copy_path "$USER_HOME/.profile"
 copy_path "$USER_HOME/.bashrc"
+copy_path "$USER_HOME/.bash_profile"
 
 # System/server configuration. sudo -n assumes passwordless sudo where needed; otherwise readable files are still copied.
 for src in \
@@ -100,6 +102,21 @@ if [ -d /etc/systemd/system ]; then
   cp -a /etc/systemd/system "$BACKUP_ROOT/files/etc/systemd/" 2>/dev/null || sudo -n cp -a /etc/systemd/system "$BACKUP_ROOT/files/etc/systemd/" 2>/dev/null || true
 fi
 
+# getty autologin override (tty1 auto-login into "daniel", triggers startx via .bash_profile).
+if [ -d /etc/systemd/system/getty@tty1.service.d ]; then
+  mkdir -p "$BACKUP_ROOT/files/etc/systemd/system/getty@tty1.service.d"
+  cp -a /etc/systemd/system/getty@tty1.service.d/. "$BACKUP_ROOT/files/etc/systemd/system/getty@tty1.service.d/" 2>/dev/null || true
+fi
+
+# es-bgm pip package: back up the whole installed package so the local
+# mixer.init(buffer=4096) patch (audio xrun fix) travels with the backup.
+BGM_PKG_DIR=$(python3 -c "import bgm, os; print(os.path.dirname(bgm.__file__))" 2>/dev/null || true)
+if [ -n "$BGM_PKG_DIR" ] && [ -d "$BGM_PKG_DIR" ]; then
+  rel="${BGM_PKG_DIR#/}"
+  mkdir -p "$BACKUP_ROOT/files/$(dirname "$rel")"
+  cp -a "$BGM_PKG_DIR" "$BACKUP_ROOT/files/$rel"
+fi
+
 # Crontab for daniel.
 crontab -l > "$BACKUP_ROOT/files/home/daniel/crontab-daniel.txt" 2>/dev/null || true
 
@@ -112,6 +129,28 @@ mount > "$BACKUP_ROOT/command-output/mount.txt" 2>&1 || true
 systemctl list-unit-files --state=enabled --no-pager > "$BACKUP_ROOT/command-output/systemd-enabled-system.txt" 2>&1 || true
 XDG_RUNTIME_DIR=/run/user/$(id -u "$USER_NAME") systemctl --user list-unit-files --state=enabled --no-pager > "$BACKUP_ROOT/command-output/systemd-enabled-user.txt" 2>&1 || true
 dpkg-query -W -f='${binary:Package}\t${Version}\n' > "$BACKUP_ROOT/command-output/dpkg-packages.txt" 2>&1 || true
+apt-mark showmanual | sort > "$BACKUP_ROOT/command-output/apt-manual-packages.txt" 2>&1 || true
+pip list --user --format=freeze > "$BACKUP_ROOT/command-output/pip-list-daniel.txt" 2>&1 || true
+groups "$USER_NAME" > "$BACKUP_ROOT/command-output/groups-daniel.txt" 2>&1 || true
+cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor > "$BACKUP_ROOT/command-output/cpu-governor.txt" 2>&1 || true
+bluetoothctl devices Paired > "$BACKUP_ROOT/command-output/bluetooth-paired.txt" 2>&1 || true
+for mac in $(bluetoothctl devices Paired 2>/dev/null | awk '{print $2}'); do
+  bluetoothctl info "$mac" >> "$BACKUP_ROOT/command-output/bluetooth-paired.txt" 2>&1 || true
+done
+lsusb > "$BACKUP_ROOT/command-output/lsusb.txt" 2>&1 || true
+
+# Redact credentials that live inside otherwise-useful config files.
+# ES-DE stores the ScreenScraper account (used for scraping metadata) in
+# plaintext in es_settings.xml; RetroArch has several password/token fields
+# that are normally empty but must never be shipped if the user ever fills
+# them in. Blank the values in the *backup copy* only -- never touch the
+# live files on the machine.
+find "$BACKUP_ROOT/files" -type f -iname 'es_settings.xml' -print0 | while IFS= read -r -d '' f; do
+  sed -i -E 's/(name="ScraperUsernameScreenScraper" value=")[^"]*(")/\1\2/; s/(name="ScraperPasswordScreenScraper" value=")[^"]*(")/\1\2/' "$f"
+done
+find "$BACKUP_ROOT/files" -type f -iname 'retroarch.cfg' -print0 | while IFS= read -r -d '' f; do
+  sed -i -E 's/^(cheevos_password = ")[^"]*(")/\1\2/; s/^(cheevos_token = ")[^"]*(")/\1\2/; s/^(kiosk_mode_password = ")[^"]*(")/\1\2/; s/^(netplay_password = ")[^"]*(")/\1\2/; s/^(netplay_spectate_password = ")[^"]*(")/\1\2/; s/^(webdav_password = ")[^"]*(")/\1\2/; s/^(content_show_settings_password = ")[^"]*(")/\1\2/' "$f"
+done
 
 find "$BACKUP_ROOT/files" -type f -printf '%P\n' | sort > "$BACKUP_ROOT/manifests/files.txt"
 du -ah "$BACKUP_ROOT/files" | sort -h > "$BACKUP_ROOT/manifests/sizes.txt"
@@ -131,12 +170,18 @@ Important roots inside files/:
 - home/daniel/.config/Cemu
 - home/daniel/.local/share/Cemu selected config files only
 - home/daniel/.config/PCSX2 selected config files only
+- home/daniel/.config/wireplumber (audio xrun/suspend fixes)
+- home/daniel/.local/lib/python3.*/site-packages/bgm (es-bgm pip package, includes local patch)
 - etc/samba/smb.conf
 - etc/fstab
-- etc/systemd/system
+- etc/systemd/system (includes cpu-performance.service and getty@tty1.service.d autologin override)
 - etc/cron.d and crontab snapshots
 - usr/local/bin and usr/local/sbin
-- login/frontend dotfiles under home/daniel
+- login/frontend dotfiles under home/daniel (.bash_profile triggers startx on tty1)
+
+See command-output/ for package lists (dpkg, apt-manual, pip), CPU governor,
+bluetooth paired devices, and lsusb — useful as a rebuild reference even
+though they aren't restored automatically.
 
 See manifests/files.txt for the exact file list.
 README

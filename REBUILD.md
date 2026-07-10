@@ -1,0 +1,324 @@
+# 🔧 Checklist de reconstrucción — ARCADE desde cero
+
+Guía para reconstruir esta máquina partiendo de un Debian recién instalado. Complementa a `README.MD`
+(que documenta la arquitectura ROMs → Skyscraper → ES-DE → RetroArch); acá va todo lo que hace falta
+para que ese flujo *arranque* en una instalación nueva: paquetes, autologin/kiosko, red, audio, y los
+fixes puntuales que se fueron aplicando.
+
+Última actualización: backup `backups/arcade-config-backup-20260710-141935.tar.gz` (ver más abajo).
+
+---
+
+## 0. Antes de empezar: qué disco es cuál
+
+```
+sda  → disco del sistema (/, /boot/efi, swap)       ← este es el que se reinstala
+sdb  → disco secundario "SHARE"/BATOCERA, montado en /mnt/hdd  ← ROMs, saves, media, backups
+```
+
+**Si `sdb` no se toca/formatea, los ROMs y la media del scraper sobreviven a una reinstalación
+completa del sistema operativo.** No hace falta restaurar ROMs desde ningún backup salvo que ese
+disco se haya perdido/formateado.
+
+---
+
+## 1. Instalar Debian base
+
+- Debian 13 (trixie), `amd64`. Kernel de referencia: `6.12.74+deb13+1-amd64`.
+- Particionado del disco del sistema: EFI (vfat) + `/` (ext4) + swap. Ver `/etc/fstab` restaurado
+  (sección 3) para los UUIDs exactos si se reusa el mismo disco.
+- Usuario: `daniel`, hostname: `ARCADE`.
+- Habilitar multiarch antes de instalar `steam:i386`:
+  ```bash
+  sudo dpkg --add-architecture i386 && sudo apt update
+  ```
+
+## 2. Grupos del usuario `daniel`
+
+```bash
+sudo usermod -aG cdrom,floppy,sudo,audio,dip,video,plugdev,users,input,render,netdev,scanner,bluetooth,lpadmin daniel
+```
+(el grupo `ollama` que aparece en el sistema actual es de una instalación de Ollama sin relación con
+el arcade — omitilo salvo que también uses eso acá.)
+
+## 3. Paquetes
+
+Lista completa de paquetes marcados como manuales en el sistema actual: **`packages-manual.txt`**
+(en este repo, 330 líneas — incluye tanto lo esencial del arcade como el entorno de escritorio
+Cinnamon/GNOME que queda de la instalación base "desktop" de Debian).
+
+```bash
+sudo apt update
+xargs -a packages-manual.txt sudo apt install -y
+```
+
+Núcleo específico del arcade dentro de esa lista (por si preferís una instalación mínima sin
+Cinnamon/GNOME completo):
+
+| Categoría | Paquetes |
+|---|---|
+| Emulación | `retroarch`, `retroarch-assets`, `libretro-snes9x` |
+| Audio | `pipewire-audio` |
+| X11 / kiosko | `openbox`, `xinit`, `xorg`, `xserver-xorg-video-intel`, `x11-xserver-utils`, `unclutter-xfixes`, `xdotool`, `xbindkeys`, `wmctrl` |
+| Controles | `joystick`, `jstest-gtk`, `evtest`, `xboxdrv`, `input-remapper`, `python3-evdev`, `python3-pynput` |
+| Menús/scripts auxiliares | `rofi`, `yad`, `zenity`, `whiptail` |
+| Red / compartir | `samba`, `avahi-daemon` |
+| PC gaming adicional | `lutris`, `winetricks`, `steam:i386` |
+| Streaming remoto | `sunshine`, `nomachine`, `tigervnc-standalone-server` |
+| GPU/drivers | `firmware-intel-graphics`, `firmware-realtek`, `firmware-sof-signed`, `intel-microcode`, `intel-media-va-driver`, `mesa-vulkan-drivers`, `mesa-utils`, `vulkan-tools`, `vkmark` |
+| Build (Skyscraper) | `build-essential`, `qtbase5-dev`, `qtbase5-dev-tools`, `qt5-qmake`, `libsdl2-dev` |
+
+Paquetes Python de usuario (`pip list --user`):
+```bash
+pip install --user confuse==1.7.0 deepmerge==1.1.1 es-bgm==1.2.2 psutil==5.9.8 pydantic==1.10.26 python-decouple==3.8 transitions==0.8.11
+```
+`es-bgm` es el reproductor de música de fondo (`esbgm`) — después de instalarlo, aplicar el parche
+de la sección 7.3 (buffer de audio) antes de darlo por terminado.
+
+## 4. Discos y mounts
+
+`/etc/fstab` (agregar al final, además de las líneas estándar que genera el instalador para `/`,
+`/boot/efi` y `swap`):
+
+```fstab
+#hdd
+UUID=833c22e5-5fe7-4bb8-be90-ee1faa9302b4 /mnt/hdd ext4 defaults 0 2
+
+#roms
+/home/daniel/roms2/fbneo /mnt/hdd/roms/fbneo none bind 0 0
+/home/daniel/roms2/x68000 /mnt/hdd/roms/x68000 none bind 0 0
+```
+
+Conseguí el UUID real del disco secundario con `blkid` o `lsblk -f` antes de escribirlo (puede
+cambiar si se reparticiona). Después: `sudo mkdir -p /mnt/hdd && sudo mount -a`.
+
+## 5. Emuladores y frontend (ver también `README.MD`)
+
+- **ES-DE**: AppImage en `~/Applications/ES-DE_x64.AppImage`. Instalación activa/usada:
+  `~/.emulationstation/ES-DE/` (⚠️ no `~/ES-DE/`, esa quedó sin usar).
+- **PCSX2**: AppImage en `~/Applications/pcsx2-v2.6.3-linux-appimage-x64-Qt.AppImage`.
+- **RetroArch**: instalado vía APT (no Flatpak). Cores bajados de
+  `https://buildbot.libretro.com/stable/1.22.2/linux/x86_64/` a `/usr/lib/x86_64-linux-gnu/libretro/`.
+  Hay un symlink de compatibilidad: `genesis_plus_gx_libretro.so → genesisplusgx_libretro.so`.
+- **Skyscraper**: compilado desde fuente en `~/skysource/skyscraper-3.7.7/`, binario instalado en
+  `/usr/local/bin/Skyscraper`.
+- **`~/sync_es.sh`**: pega gamelists/media generados por Skyscraper hacia la estructura que ES-DE
+  realmente lee (`~/.emulationstation/ES-DE/gamelists/<sistema>/` y `downloaded_media/<sistema>/`).
+- **`~/arcade-control.sh`**: recibe teclas del RP2040-Zero (EXIT/RESET/PAUSE) y actúa sobre el
+  emulador corriendo (mata procesos, relanza ES-DE, envía teclas a RetroArch/PCSX2/Cemu).
+- **`~/rp2040zero.py`**: firmware/lógica del microcontrolador de botones físicos.
+
+Restaurar las configs de estas apps (retroarch.cfg, gamelists, controllers, Cemu/PCSX2 configs)
+desde el backup de la sección 8 en vez de rehacerlas a mano.
+
+## 6. Arranque en modo kiosko (autologin → ES-DE)
+
+Cadena completa: **tty1 autologin → `.bash_profile` ejecuta `startx` → `.xinitrc` levanta
+openbox + ES-DE → openbox autostart corre los `.desktop` de `~/.config/autostart`.**
+
+**a) Autologin en tty1** — `/etc/systemd/system/getty@tty1.service.d/autologin.conf`:
+```ini
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin daniel --noclear %I $TERM
+```
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart getty@tty1
+```
+
+**b) `~/.bash_profile`** — dispara `startx` solo en la consola física (tty1), no por SSH:
+```bash
+if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    exec startx
+fi
+```
+
+**c) `~/.xinitrc`**:
+```bash
+#!/bin/sh
+xset -dpms
+xset s off
+xset s noblank
+
+unclutter -idle 0 &
+openbox-session &
+exec emulationstation
+```
+
+**d) `~/.config/autostart/esbgm.desktop`** (música de fondo, arranca 60s después para no pisar el
+splash de ES-DE):
+```ini
+[Desktop Entry]
+Type=Application
+Name=ESBGM
+Exec=sh -c "sleep 60 && /home/daniel/.local/bin/esbgm >/tmp/esbgm.log 2>&1"
+X-GNOME-Autostart-enabled=true
+```
+
+**Importante:** `gdm3` y `lightdm` están instalados (vienen de la instalación de escritorio) pero
+deben quedar **deshabilitados** — si un display manager toma tty1, el autologin de agetty +
+`startx` no se dispara:
+```bash
+sudo systemctl disable gdm3 lightdm 2>/dev/null || true
+```
+
+## 7. Audio — fixes aplicados (todos necesarios, no son opcionales)
+
+Estos tres problemas se diagnosticaron por cortes de audio intermitentes en esta máquina. Sin
+ellos, es muy probable que reaparezcan los cortes.
+
+### 7.1 WirePlumber: no suspender el HDMI por inactividad
+
+El HDMI hacia la TV LG se suspendía tras 5s de silencio; al reactivarse, la TV tarda en
+resincronizar y se pierde el arranque del sonido.
+
+`~/.config/wireplumber/wireplumber.conf.d/51-disable-suspend.conf`:
+```
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.pci-0000_00_1f.3.*"
+      }
+    ]
+    actions = {
+      update-props = {
+        session.suspend-timeout-seconds = 0
+      }
+    }
+  }
+]
+```
+```bash
+systemctl --user restart wireplumber
+```
+
+### 7.2 RetroArch: buffer de audio más grande
+
+`~/.config/retroarch/retroarch.cfg`:
+```
+audio_latency = "64"
+```
+(el default de 32ms es muy ajustado para el CPU N95 bajo carga — provoca xruns/cortes).
+
+### 7.3 `es-bgm`: buffer de pygame mixer más grande
+
+`mixer.init()` sin argumentos usa un buffer de 512 samples (~11.6ms), demasiado chico para este
+CPU bajo contención (ES-DE escaneando/cargando videos de preview). Parche de una línea, **hay que
+reaplicarlo cada vez que se reinstale/actualice el paquete `es-bgm` vía pip**:
+
+```bash
+PKG_DIR=$(python3 -c "import bgm, os; print(os.path.dirname(bgm.__file__))")
+sed -i 's/mixer.init()/mixer.init(buffer=4096)/' "$PKG_DIR/music_player.py"
+```
+Después reiniciar el proceso (matar el `esbgm` corriendo; el autostart de la sección 6.d lo vuelve
+a levantar, o lanzarlo manualmente).
+
+### 7.4 CPU: gobernador `performance`
+
+El N95 solo soporta gobernadores `performance`/`powersave` (sin `schedutil`/`ondemand`); en
+`powersave` queda anclado a 800MHz en reposo, lo que agrava xruns de audio ante picos de carga.
+
+`/etc/systemd/system/cpu-performance.service`:
+```ini
+[Unit]
+Description=Set CPU governor to performance
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor'
+
+[Install]
+WantedBy=multi-user.target
+```
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now cpu-performance.service
+```
+
+## 8. Restaurar configuración desde backup
+
+Este repo mantiene backups periódicos de configuración generados por
+`.arcade-create-config-backup.sh` (los archivos `.arcade-*.sh` son scripts de mantenimiento, no
+config del arcade en sí). El más reciente:
+
+```
+backups/arcade-config-backup-20260710-141935.tar.gz
+```
+
+Incluye (además de retroarch/ES-DE/Cemu/PCSX2/samba/fstab/systemd de siempre): `~/.config/wireplumber`,
+el paquete `es-bgm` ya parcheado, `~/.bash_profile`, el override de autologin de
+`getty@tty1.service.d`, y en `command-output/` los listados de paquetes (`dpkg`, `apt-mark`, `pip`),
+grupos, gobernador de CPU, `lsusb` y dispositivos Bluetooth emparejados — como referencia, no se
+restauran solos.
+
+Para restaurar: extraer el tar en la home de `daniel` y copiar cada ruta bajo `files/` a su
+ubicación real (`files/home/...` → `~/...`, `files/etc/...` → `/etc/...`, esto último con `sudo`).
+
+Para generar uno nuevo en cualquier momento: `ssh daniel@arcade '~/.arcade-create-config-backup.sh'`
+y bajarlo con `scp`.
+
+## 9. Samba
+
+`/etc/samba/smb.conf` — shares custom agregados al final del archivo estándar de Debian:
+
+```ini
+[share]
+path = /mnt/hdd
+browseable = yes
+writable = yes
+read only = no
+guest ok = no
+create mask = 0777
+directory mask = 0777
+follow symlinks = yes
+wide links = yes
+unix extensions = no
+
+[es-de]
+path = /home/daniel/.emulationstation/ES-DE
+browseable = yes
+read only = no
+guest ok = yes
+create mask = 0777
+directory mask = 0777
+
+[daniel]
+path = /home/daniel
+browseable = yes
+writable = yes
+read only = no
+guest ok = no
+create mask = 0777
+directory mask = 0777
+```
+
+Falta crear el usuario Samba (la contraseña no viaja en ningún backup, por seguridad):
+```bash
+sudo smbpasswd -a daniel
+sudo systemctl enable --now smbd nmbd
+```
+
+## 10. Bluetooth
+
+Dispositivos emparejados en el sistema actual (nombre/MAC — el pairing en sí no es restaurable por
+software, hay que re-emparejar físicamente cada control/periférico):
+
+| Dispositivo | MAC | Trusted | Uso |
+|---|---|---|---|
+| Xbox Wireless Controller | `40:8E:2C:4D:21:9C` | sí | control |
+| Wireless Controller (PS?) | `A4:53:85:43:C6:70` | sí | control |
+| WZ-BT5.0 | `D1:9A:2C:37:DD:C2` | **no** | headset BT sin uso — desconectado y `untrust`eado a propósito (ver sección 7, causaba interferencia). **No lo vuelvas a marcar como `trusted`** salvo que decidas usarlo de verdad como salida de audio (no recomendado: agrega latencia notable vs. HDMI). |
+
+## 11. Verificación post-reconstrucción
+
+- [ ] `uname -a` → kernel Debian 13 arrancando
+- [ ] `lsblk -f` → `/mnt/hdd` montado, ROMs visibles en `/mnt/hdd/roms`
+- [ ] Reinicio en frío → llega solo a ES-DE sin login manual
+- [ ] `wpctl status` → sink por defecto es el HDMI hacia la TV
+- [ ] `cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` → `performance` todos
+- [ ] `bluetoothctl info D1:9A:2C:37:DD:C2` → `Trusted: no`
+- [ ] Jugar ~30 min con música de fondo → sin cortes de audio
+- [ ] Samba visible desde otra máquina (`\\ARCADE\share`, `\\ARCADE\es-de`, `\\ARCADE\daniel`)
+- [ ] Botones físicos (RP2040) responden vía `arcade-control.sh`
