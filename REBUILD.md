@@ -5,7 +5,7 @@ Guía para reconstruir esta máquina partiendo de un Debian recién instalado. C
 para que ese flujo *arranque* en una instalación nueva: paquetes, autologin/kiosko, red, audio, y los
 fixes puntuales que se fueron aplicando.
 
-Última actualización: backup `backups/arcade-config-backup-20260710-165329.tar.gz` (ver más abajo).
+Última actualización: backup `backups/arcade-config-backup-20260727-135931.tar.gz` (ver más abajo).
 
 ---
 
@@ -147,6 +147,43 @@ Dos problemas encontrados y su causa real (no es un problema del hardware en sí
    reescribir el valor viejo desde memoria — subirlo también desde **Options → Audio Settings →
    TV Volume** dentro de Cemu para que quede consistente.
 
+4. **Cemu se cierra solo en medio de una partida** (vuelve a ES-DE sin que se haya tocado EXIT).
+   Confirmado en `~/.emulationstation/ES-DE/logs/es_log.txt` (el output crudo del emulador que ES-DE
+   captura al lanzarlo) que es un crash real, no el botón EXIT ni `arcade-control.sh`:
+   ```
+   Error: signal 11: ...
+   Segmentation fault!
+   ```
+   Pasó 2 veces jugando Mario Kart 8 (a los 174s y 101s de empezar). El `~/.local/share/Cemu/log.txt`
+   propio de Cemu no sirve para diagnosticar esto — se sobreescribe en cada arranque y el
+   crash-handler interno solo vuelca una dirección de memoria sin symbols; el log útil es el de ES-DE.
+   Causa más probable: inestabilidad de la compilación asíncrona de shaders (`AsyncCompile`) sobre el
+   iGPU Intel N95 (ADL-N) con Mesa — es un problema conocido de Cemu en iGPUs Intel/Mesa, no específico
+   de este juego. Fix aplicado en `~/.config/Cemu/settings.xml`:
+   ```xml
+   <AsyncCompile>false</AsyncCompile>
+   ```
+   (editar con Cemu **cerrado**, si no reescribe el archivo al salir). Compensación: puede introducir
+   algo de stutter/hitching la primera vez que se compila un shader nuevo, a cambio de estabilidad.
+   Si los crashes vuelven a pesar de esto, el siguiente paso es revisar versión de Mesa/drivers o
+   probar el backend OpenGL en vez de Vulkan como diagnóstico.
+
+   **Actualización 2026-07-10:** `AsyncCompile=false` no resolvió los crashes — siguieron cayendo
+   jugando Mario Tennis (signal 11, entre 56s y 300s de juego) con `AsyncCompile` ya en `false`. Es
+   un bug conocido y sin resolver de Cemu en Linux, no específico de esta máquina ni de este juego —
+   ver [issue #937](https://github.com/cemu-project/Cemu/issues/937) del repo de Cemu (mismo síntoma
+   reportado desde 2023 en Mario Kart 8/Splatoon/BotW, tanto en Vulkan como en OpenGL, sin causa raíz
+   identificada ni siquiera por los mantenedores). 2.6 ya es la última versión estable, no hay upgrade
+   que lo arregle. Como siguiente experimento se cambió el backend gráfico de Vulkan a OpenGL en
+   `~/.config/Cemu/settings.xml`:
+   ```xml
+   <api>0</api>  <!-- 0 = OpenGL, 1 = Vulkan -->
+   ```
+   Backup del valor anterior (Vulkan) en `~/.config/Cemu/settings.xml.bak-vulkan` — para revertir,
+   copiar ese archivo encima de `settings.xml` con Cemu cerrado. Falta confirmar en la práctica si
+   OpenGL reduce la frecuencia de crashes; de no ser así, asumir que son inevitables de tanto en tanto
+   con este emulador en Linux y confiar en que ES-DE recupera el foco solo (ya lo hace).
+
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
 Cadena completa: **tty1 autologin → `.bash_profile` ejecuta `startx` → `.xinitrc` levanta
@@ -188,9 +225,16 @@ splash de ES-DE):
 [Desktop Entry]
 Type=Application
 Name=ESBGM
-Exec=sh -c "sleep 60 && /home/daniel/.local/bin/esbgm >/tmp/esbgm.log 2>&1"
+Exec=sh -c "sleep 60 && exec flock -n /tmp/esbgm.lock /home/daniel/.local/bin/esbgm >/tmp/esbgm.log 2>&1"
 X-GNOME-Autostart-enabled=true
 ```
+El `flock -n /tmp/esbgm.lock` es un guard de instancia única: si ya hay un `esbgm` corriendo (por
+ejemplo uno lanzado a mano por SSH que quedó vivo de una sesión anterior, o el autostart disparándose
+de nuevo tras un reinicio de la sesión X sin reboot completo), el segundo intento falla en silencio y
+no arranca — nunca hay más de un proceso. Se detectó y corrigió el 2026-07-10 después de encontrar 2
+instancias corriendo a la vez (música sonando doble): una de un `setsid nohup esbgm &` manual de horas
+antes que nunca se mató, más la del autostart normal. Cualquier lanzamiento manual de `esbgm` (sección
+7.3/7.5) tiene que pasar por el mismo lock — ver ahí.
 
 **Importante:** `gdm3` y `lightdm` están instalados (vienen de la instalación de escritorio) pero
 deben quedar **deshabilitados** — si un display manager toma tty1, el autologin de agetty +
@@ -249,7 +293,15 @@ PKG_DIR=$(python3 -c "import bgm, os; print(os.path.dirname(bgm.__file__))")
 sed -i 's/mixer.init()/mixer.init(buffer=4096)/' "$PKG_DIR/music_player.py"
 ```
 Después reiniciar el proceso (matar el `esbgm` corriendo; el autostart de la sección 6.d lo vuelve
-a levantar, o lanzarlo manualmente).
+a levantar, o lanzarlo manualmente con el mismo lock que usa el autostart para no terminar con 2
+instancias):
+```bash
+pkill -9 -f /home/daniel/.local/bin/esbgm
+setsid sh -c 'exec flock -n /tmp/esbgm.lock /home/daniel/.local/bin/esbgm >/tmp/esbgm.log 2>&1' &
+disown
+```
+Si por error se lanza sin el `pkill` previo y ya había una instancia viva, `flock -n` simplemente no
+arranca la nueva (falla en silencio, log vacío) — nunca queda una segunda instancia sonando en paralelo.
 
 ### 7.5 `es-bgm`: reconocer Cemu, PCSX2 y Steam como emulador
 
@@ -285,6 +337,14 @@ son lo que reporta `psutil`/`/proc/PID/comm`):
 - Steam (`steam-launcher` de Debian, `/usr/games/steam`) → `steam` (el wrapper termina ejecutando el
   cliente nativo, que en cualquier instalación Linux de Steam se reporta como `steam`; esta entrada
   ya estaba en el archivo antes de esta sesión)
+- **RetroArch → `Main`, no `retroarch`** (⚠️ el default del paquete trae `retroarch` en la lista y
+  aun así no funciona). Una vez que RetroArch carga un core/juego, renombra su hilo/proceso
+  principal a `Main` — así queda en `/proc/PID/comm` y así lo reporta `psutil`. `retroarch` sigue
+  matcheando solo en el instante inicial antes de cargar el juego, por eso la música no se pausaba
+  con un juego ya corriendo. Confirmado en vivo con `ps -eo comm` mientras corría PPSSPP.
+  Riesgo conocido: `Main` es un nombre de hilo genérico — si algún día otro proceso en esta máquina
+  nombra su hilo principal igual, `esbgm` lo va a tratar también como "hay un emulador corriendo".
+  Se verificó que a 2026-07-10 ningún otro proceso usa ese nombre (`ps -eo comm | grep -x Main`).
 
 Agregado al final de `emulator_names` en `~/.config/esbgm/config.yaml`:
 ```yaml
@@ -292,11 +352,12 @@ Agregado al final de `emulator_names` en `~/.config/esbgm/config.yaml`:
   - Cemu
   - cemu
   - pcsx2-qt
+  - Main
 ```
 Reiniciar `esbgm` después de editarlo (matar el proceso Python — cuidado, a veces no muere con
 `kill` simple y hace falta `kill -9`; el autostart de la sección 6.d lo relanza solo, o lanzarlo a
-mano con `setsid nohup /home/daniel/.local/bin/esbgm >/tmp/esbgm.log 2>&1 </dev/null &` para que no
-quede atado a la sesión SSH).
+mano con el comando con `flock` de la sección 7.3, para que no quede atado a la sesión SSH ni se
+dupliquen instancias).
 
 Si en el futuro se agrega otro emulador/launcher no-retro y la música no se pausa, el diagnóstico es
 el mismo: confirmar que se está editando `~/.config/esbgm/config.yaml` (no `~/.config/bgm/`),
@@ -332,7 +393,7 @@ Este repo mantiene backups periódicos de configuración generados por
 config del arcade en sí). El más reciente:
 
 ```
-backups/arcade-config-backup-20260710-165329.tar.gz
+backups/arcade-config-backup-20260727-135931.tar.gz
 ```
 
 Incluye (además de retroarch/ES-DE/Cemu/PCSX2/samba/fstab/systemd de siempre): `~/.config/wireplumber`,
