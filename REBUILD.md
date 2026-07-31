@@ -196,6 +196,54 @@ Dos problemas encontrados y su causa real (no es un problema del hardware en sí
    OpenGL reduce la frecuencia de crashes; de no ser así, asumir que son inevitables de tanto en tanto
    con este emulador en Linux y confiar en que ES-DE recupera el foco solo (ya lo hace).
 
+## 5.2 Juegos de Windows vía Wine (`.desktop` en el sistema `windows` de ES-DE)
+
+Los juegos de PC/Windows viven en `/mnt/hdd/roms/windows/<juego>/`, cada uno con su propio archivo
+`.desktop` (`Exec=wine /ruta/al/Juego.exe`). El sistema `windows` de ES-DE lanza estos `.desktop`
+con el emulador especial `%EMULATOR_OS-SHELL%` (que resuelve a `bash`/`sh`, ver
+`systems/linux/es_find_rules.xml` dentro del AppImage) — ES-DE sí parsea el `.desktop` (confirmado
+en `~/.emulationstation/ES-DE/logs/es_log.txt`: "Parsing desktop file..."), pero **no hace ningún
+manejo especial del directorio de trabajo** salvo lo que el propio `Exec=` le indique.
+
+**Problema encontrado (Street of Rage Remake, motor BennuGD):** el juego carga sus propios recursos
+(`mod/system.txt`, `mod/resources/`, `palettes/`) con **rutas relativas a su carpeta de instalación**.
+Si el proceso arranca con el directorio de trabajo equivocado, esas cargas fallan (`fopen` devuelve
+`NULL`) y el motor crashea al primer `fseek` sobre ese puntero nulo — síntoma: page fault leyendo
+cerca de `0x34`, siempre en el mismo punto, indistinto de arquitectura (probado igual en WOW64 y en
+un prefijo de 32 bits puro) o de si el savegame estaba presente. Esto probablemente afecta a
+**cualquier juego de Windows con activos por ruta relativa**, no es exclusivo de este.
+
+**⚠️ `Path=` en el `.desktop` NO sirve para arreglarlo en este ES-DE.** Agregar
+`Path=/mnt/hdd/roms/windows/<juego>` hace que ES-DE **recorte la ruta absoluta del `Exec=` a solo el
+nombre del ejecutable** (confirmado en el log: `Expanded emulator launch command: wine SorR.exe`),
+pero **no** setea el directorio de trabajo real del proceso lanzado — resultado: Wine ni siquiera
+encuentra el ejecutable (`ShellExecuteEx failed: File not found.`), peor que el problema original.
+
+**Fix correcto: que el propio `Exec=` haga el `cd`, sin depender de `Path=`:**
+```ini
+[Desktop Entry]
+Name=Street of Rage Remake
+Comment=Play this game (Windows)
+Exec=bash -c 'cd "/mnt/hdd/roms/windows/SORRv52" && exec wine SorR.exe'
+Icon=steam_icon_45760
+Terminal=false
+Type=Application
+Categories=Game;
+```
+El `exec wine ...` (no solo `wine ...`) reemplaza el proceso de `bash` por el de `wine` en vez de
+dejarlo como hijo — evita un proceso `bash` colgante de más sin ganar nada.
+
+**Complementario, ya aplicado globalmente:** `ShowCrashDialog=0` en el registro de Wine
+(`HKEY_CURRENT_USER\Software\Wine\WineDbg`, prefijo `~/.wine`) — si un juego crashea igual por otra
+razón, el proceso termina limpio en vez de quedar colgado esperando un diálogo de `winedbg` invisible
+en este kiosko (así fue como se descubrió este problema: "el juego se colgó" en realidad era esto, no
+un cuelgue real). Para reaplicar en un prefijo nuevo o tras recrear `~/.wine`:
+```bash
+WINEPREFIX=/home/daniel/.wine wine reg add 'HKEY_CURRENT_USER\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f
+```
+Sumado al kill de `wine`/`wineserver` en el botón EXIT de `arcade-control.sh` (sección 5), entre los
+dos cubren tanto el cuelgue silencioso como el "quedó corriendo en segundo plano".
+
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
 Cadena completa: **tty1 autologin → `.bash_profile` ejecuta `startx` → `.xinitrc` levanta
