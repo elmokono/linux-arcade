@@ -24,10 +24,23 @@ case "$KEY" in
         pkill -9 -f pcsx
         pkill -9 -f cemu
         pkill -9 -f steam
+
+        # Ask wineserver to tear down the whole Windows session cleanly
+        # (game exe + services.exe/explorer.exe/svchost.exe/etc all at
+        # once) instead of SIGKILLing wineserver directly, which leaves
+        # those helper processes orphaned and can freeze the screen.
+        timeout 3 wineserver -k -w 2>/dev/null
+
         pkill -9 wineserver
         pkill -9 -f wine64-preloader
         pkill -9 -f wine-preloader
         pkill -9 wine
+        pkill -9 -f services.exe
+        pkill -9 -f explorer.exe
+        pkill -9 -f svchost.exe
+        pkill -9 -f plugplay.exe
+        pkill -9 -f rpcss.exe
+        pkill -9 -f winedevice.exe
 
         sleep 1
 

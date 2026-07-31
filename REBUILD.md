@@ -244,6 +244,30 @@ WINEPREFIX=/home/daniel/.wine wine reg add 'HKEY_CURRENT_USER\Software\Wine\Wine
 Sumado al kill de `wine`/`wineserver` en el botón EXIT de `arcade-control.sh` (sección 5), entre los
 dos cubren tanto el cuelgue silencioso como el "quedó corriendo en segundo plano".
 
+**Otra causa de pantalla trabada tras matar un juego de Wine (no es el motor ni `wine`, es cómo lo
+matamos):** `arcade-control.sh` originalmente hacía `pkill -9 wineserver` directo. Un `SIGKILL` al
+`wineserver` **no mata en cascada** sus procesos auxiliares (`services.exe`, `explorer.exe`,
+`svchost.exe`, `plugplay.exe`, `rpcss.exe` — el "Windows" virtual que Wine arma para cualquier app,
+normal y esperado, no un bug del juego) — quedan huérfanos y reparentados a init, vivos e invisibles
+para un `pkill -f wine` (sus nombres no contienen "wine"). Uno de ellos puede sostener una ventana X11
+que tapa la pantalla con el último frame aunque el juego ya haya muerto (confirmado con
+`wmctrl -l`/`xwininfo -root -tree`: la ventana del juego seguía listada con el proceso ya zombie).
+
+Fix en `arcade-control.sh`: pedirle a wineserver que cierre la sesión completa **de forma
+coordinada** en vez de matarlo a la fuerza, con un timeout por las dudas de que quede colgado:
+```bash
+timeout 3 wineserver -k -w 2>/dev/null
+```
+Y como red de seguridad si igual queda algo vivo, matar los auxiliares por nombre explícitamente
+(`pkill -9 -f services.exe`, `explorer.exe`, `svchost.exe`, `plugplay.exe`, `rpcss.exe`,
+`winedevice.exe` — ver el EXIT case completo en `arcade-control.sh`).
+
+Si esto vuelve a pasar (pantalla trabada después de cerrar un juego de Wine, aunque se oiga la
+música de `esbgm` de fondo): `ps aux | grep -iE 'wine|\.exe'` para encontrar lo que haya quedado
+vivo (no alcanza con buscar solo "wine"), y `wmctrl -l` / `xwininfo -root -tree` para encontrar la
+ventana huérfana (`xdotool windowkill <id>` para destruirla si `wmctrl -c` no responde por no haber
+cliente vivo del otro lado).
+
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
 Cadena completa: **tty1 autologin → `.bash_profile` ejecuta `startx` → `.xinitrc` levanta
