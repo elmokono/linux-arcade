@@ -105,8 +105,20 @@ cambiar si se reparticiona). Después: `sudo mkdir -p /mnt/hdd && sudo mount -a`
 - **`~/sync_es.sh`**: pega gamelists/media generados por Skyscraper hacia la estructura que ES-DE
   realmente lee (`~/.emulationstation/ES-DE/gamelists/<sistema>/` y `downloaded_media/<sistema>/`).
 - **`~/arcade-control.sh`**: recibe teclas del RP2040-Zero (EXIT/RESET/PAUSE) y actúa sobre el
-  emulador corriendo (mata procesos, relanza ES-DE, envía teclas a RetroArch/PCSX2/Cemu).
+  emulador corriendo (mata procesos, relanza ES-DE, envía teclas a RetroArch/PCSX2/Cemu). El botón
+  **EXIT** mata por nombre de proceso: `retroarch`, `pcsx`, `cemu`, `steam`, `wineserver`,
+  `wine64-preloader`, `wine-preloader` y `wine` (agregado 2026-07 para juegos de PC vía Wine/Steam
+  que quedaban corriendo en segundo plano al volver a ES-DE).
 - **`~/rp2040zero.py`**: firmware/lógica del microcontrolador de botones físicos.
+
+⚠️ **`arcade-control.sh`, `sync_es.sh` y `rp2040zero.py` viven sueltos en `~/`** (no dentro de
+`.config/` ni ningún otro path que `.arcade-create-config-backup.sh` capture) — **no están en el
+tarball de backup**, verificado. La copia autoritativa es la de este repo. Al editarlos acá, **hay
+que subirlos a mano**: `scp arcade-control.sh daniel@arcade:/home/daniel/`, no hay sync automático —
+ya pasó una vez que un script del arcade quedó desactualizado respecto al del repo por olvidarse
+este paso (misma lección con `.arcade-create-config-backup.sh`, sección 8). Para una reconstrucción
+completa, copiar estos 3 archivos del repo directamente a `/home/daniel/` en vez de esperar
+encontrarlos en el backup.
 
 Restaurar las configs de estas apps (retroarch.cfg, gamelists, controllers, Cemu/PCSX2 configs)
 desde el backup de la sección 8 en vez de rehacerlas a mano.

@@ -24,6 +24,10 @@ case "$KEY" in
         pkill -9 -f pcsx
         pkill -9 -f cemu
         pkill -9 -f steam
+        pkill -9 wineserver
+        pkill -9 -f wine64-preloader
+        pkill -9 -f wine-preloader
+        pkill -9 wine
 
         sleep 1
 
