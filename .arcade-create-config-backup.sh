@@ -67,6 +67,15 @@ copy_selected_files "$USER_HOME/.config/systemd/user"
 copy_selected_files "$USER_HOME/.config/wireplumber"
 copy_selected_files "$USER_HOME/.config/esbgm"
 
+# Custom ES-DE system logo/name images for the "biginstinct" (Killer
+# Instinct) custom system: not covered by copy_selected_files, whose
+# extension filter deliberately excludes .webp/.svg to avoid bulk-copying
+# the entire bundled aura-es-de theme's own stock assets.
+copy_path "$USER_HOME/.emulationstation/ES-DE/themes/aura-es-de/_inc/controllers/biginstinct.webp"
+copy_path "$USER_HOME/.emulationstation/ES-DE/themes/aura-es-de/_inc/controllers/biginstinct.svg"
+copy_path "$USER_HOME/.emulationstation/ES-DE/themes/aura-es-de/_inc/system-logo/biginstinct.webp"
+copy_path "$USER_HOME/.emulationstation/ES-DE/themes/aura-es-de/_inc/system-logo/biginstinct.svg"
+
 # Login/frontend shell configuration.
 copy_path "$USER_HOME/.xinitrc"
 copy_path "$USER_HOME/.xsession"
@@ -173,6 +182,8 @@ Important roots inside files/:
 - home/daniel/.config/PCSX2 selected config files only
 - home/daniel/.config/wireplumber (audio xrun/suspend fixes)
 - home/daniel/.local/lib/python3.*/site-packages/bgm (es-bgm pip package, includes local patch)
+- home/daniel/.emulationstation/ES-DE/themes/aura-es-de/_inc/{controllers,system-logo}/biginstinct.*
+  (custom system logo/name images for Killer Instinct, not covered by the emulationstation sweep)
 - etc/samba/smb.conf
 - etc/fstab
 - etc/systemd/system (includes cpu-performance.service and getty@tty1.service.d autologin override)

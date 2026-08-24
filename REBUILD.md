@@ -5,7 +5,7 @@ Guía para reconstruir esta máquina partiendo de un Debian recién instalado. C
 para que ese flujo *arranque* en una instalación nueva: paquetes, autologin/kiosko, red, audio, y los
 fixes puntuales que se fueron aplicando.
 
-Última actualización: backup `backups/arcade-config-backup-20260727-135931.tar.gz` (ver más abajo).
+Última actualización: backup `backups/arcade-config-backup-20260824-171016.tar.gz` (ver más abajo).
 
 ---
 
@@ -268,6 +268,144 @@ vivo (no alcanza con buscar solo "wine"), y `wmctrl -l` / `xwininfo -root -tree`
 ventana huérfana (`xdotool windowkill <id>` para destruirla si `wmctrl -c` no responde por no haber
 cliente vivo del otro lado).
 
+### 5.2.1 Direccional invertido/cruzado bajo Wine — `~/twin-gamepad-axis-swap.py`
+
+El "Twin USB Gamepad" reporta el eje X (izquierda/derecha) y el eje Y (arriba/abajo) **cruzados**
+específicamente cuando lo lee un juego bajo Wine (Street of Rage Remake) — no es un problema de
+RetroArch ni ES-DE, esos ya lo leían bien. Se probaron y **descartaron** antes de llegar al fix real:
+- La pestaña "Controllers" de `winecfg` — no existe en Wine 10 (la sacaron).
+- El override clásico de registro `HKCU\Software\Wine\DirectInput\Joysticks\<nombre>\Axes` — no
+  tiene ningún efecto en este build de Wine (el backend de dinput basado en SDL2 lo ignora).
+- El panel `joy.cpl` (Game Controllers de Windows, vía `wine control.exe joy.cpl` o
+  `wine rundll32.exe shell32.dll,Control_RunDLL joy.cpl`) — solo tiene test, no calibración.
+
+**Fix real:** `~/twin-gamepad-axis-swap.py` (en este repo) crea, vía `python3-evdev`, un joystick
+virtual por cada control físico (identificados por `phys` — `14.0-3/input0` = jugador 1,
+`14.0-4/input0` = jugador 2, **no** por el número de `eventN`, que se corre entre reinicios) con
+los ejes ya corregidos (X↔Y intercambiados, Y invertido — verificado a mano jugando). El `.desktop`
+del juego levanta el script en segundo plano antes de `wine` y lo mata al salir, apuntando a Wine
+solo a los virtuales vía `SDL_GAMECONTROLLER_IGNORE_DEVICES` (excluye los reales por vendor/product
+`0x0810/0xe001`) para que RetroArch/ES-DE sigan usando los reales sin cambios:
+```ini
+Exec=bash -c 'cd "/mnt/hdd/roms/windows/SORRv52"; /home/daniel/twin-gamepad-axis-swap.py & SWAPPID=$!; SDL_GAMECONTROLLER_IGNORE_DEVICES="0x0810/0xe001" wine SorR.exe; kill $SWAPPID 2>/dev/null'
+```
+**⚠️ El `cd` tiene que ir en su propia sentencia (`;`), no encadenado con `&&` justo antes del `&`**
+que levanta el script en segundo plano — `cd "X" && script.py &` mete TODO (`cd` incluido) en un
+subshell backgroundeado, y el `cd` nunca afecta al shell principal donde corre `wine` después,
+reproduciendo el mismo "ShellExecuteEx failed: File not found" de la sección 5.2 (pasó una vez acá,
+con el juego "colgado" ~150s hasta que Wine tiraba el error).
+
+Si se agrega otro juego de Wine con el mismo control y el mismo problema, reusar el script tal cual
+(ya soporta los 2 jugadores en un solo proceso) — no hace falta tocarlo, solo el `Exec=` del nuevo
+`.desktop`.
+
+## 5.3 Atari Jaguar — BigPEmu (build nativo de Linux)
+
+ES-DE ya trae soporte de fábrica: sistema `atarijaguar` (`%ROMPATH%/atarijaguar`), comando
+`%EMULATOR_BIGPEMU% %ROM%`. Solo falta el binario. **Hay build nativo de Linux, no hace falta Wine.**
+
+```bash
+# resolver la IP real primero, ver sección 10.6 (richwhitehouse.com está bloqueado por DNS del ISP)
+curl --resolve www.richwhitehouse.com:443:<IP> -L \
+  -o /tmp/bigpemu.tar.gz 'https://www.richwhitehouse.com/jaguar/builds/BigPEmu_Linux64_v<version>.tar.gz'
+mkdir -p ~/Applications/bigpemu && tar -xzf /tmp/bigpemu.tar.gz -C ~/Applications/bigpemu
+```
+Ver la versión/URL exacta actual en `https://richwhitehouse.com/jaguar/index.php?content=download`.
+
+**⚠️ El tar.gz trae una subcarpeta `bigpemu/` adentro** — queda doblemente anidado
+(`~/Applications/bigpemu/bigpemu/bigpemu`). `find_rules.xml` de ES-DE espera el binario en
+`~/Applications/bigpemu/bigpemu` exactamente (o `bigpemu` en el `PATH`), hay que aplanar:
+```bash
+mv ~/Applications/bigpemu/bigpemu ~/Applications/bigpemu_tmp
+rmdir ~/Applications/bigpemu
+mv ~/Applications/bigpemu_tmp ~/Applications/bigpemu
+chmod +x ~/Applications/bigpemu/bigpemu
+```
+ROMs en `/mnt/hdd/roms/atarijaguar/` (`.j64 .jag .rom .abs .cof .cdi .cue .bigpimg`, ver
+`es_systems.xml` de ES-DE para la lista completa). No hace falta BIOS.
+
+## 5.4 Killer Instinct arcade — BigInstinct + BigHardMaker (sistema custom de ES-DE)
+
+**Killer Instinct nunca salió para Jaguar** — es un juego de arcade (Midway, corre en MAME). El
+mismo autor de BigPEmu (Rich Whitehouse) hizo un emulador dedicado y preciso de ese hardware
+específico: **BigInstinct**, que necesita convertir la ROM de MAME a su propio formato `.bighard`
+con la herramienta **BigHardMaker**. Todo esto es un sistema custom en ES-DE, no viene de fábrica.
+
+Instalación (mismo patrón de descarga que BigPEmu — DNS bloqueado, ver sección 10.6):
+```bash
+curl --resolve www.richwhitehouse.com:443:<IP> -L -o /tmp/biginstinct.tar.gz \
+  'https://www.richwhitehouse.com/ki/builds/BigInstinct_Linux64_v<version>.tar.gz'
+curl --resolve www.richwhitehouse.com:443:<IP> -L -o /tmp/bighardmaker.tar.gz \
+  'https://www.richwhitehouse.com/ki/hard/bighardmaker_v<version>_linux.tar.gz'
+mkdir -p ~/Applications/biginstinct ~/Applications/bighardmaker
+tar -xzf /tmp/biginstinct.tar.gz -C ~/Applications/biginstinct
+tar -xzf /tmp/bighardmaker.tar.gz -C ~/Applications/bighardmaker
+# mismo problema de doble anidado que BigPEmu (sección 5.3) -- aplanar ambas carpetas igual
+chmod +x ~/Applications/biginstinct/biginstinct ~/Applications/bighardmaker/bighardmaker_x64
+```
+URLs/versiones actuales en `https://www.richwhitehouse.com/ki/index.php?content=download`.
+
+**Conversión de la ROM.** Requiere tener ya la ROM de MAME de Killer Instinct (`kinst.zip` +
+`kinst/kinst.chd`, versión v1.5d) y/o Killer Instinct 2 (`kinst2.zip` + `kinst2/kinst2.chd`,
+v1.4) en la misma carpeta — el `.chd` tiene que estar en una carpeta (`kinst/`), no adentro del zip:
+```bash
+cd ~/Applications/bighardmaker
+./bighardmaker_x64 -indir /mnt/hdd/roms/mame -outdir /mnt/hdd/roms/biginstinct
+```
+Si el hash final impreso (`AF261441FACBB18A` para KI, `631D0E390FCD3C4D` para KI2) **no coincide**,
+la ROM es una versión/revisión distinta a la esperada — sigue funcionando pero sin los extras que
+BigHardMaker documenta en su propio `BigHardMaker.txt`. Renombrar el output a algo legible:
+```bash
+mv /mnt/hdd/roms/biginstinct/kinst.bighard "/mnt/hdd/roms/biginstinct/Killer Instinct.bighard"
+mv /mnt/hdd/roms/biginstinct/kinst2.bighard "/mnt/hdd/roms/biginstinct/Killer Instinct 2.bighard"
+```
+
+**Sistema custom de ES-DE** — `~/.emulationstation/ES-DE/custom_systems/es_systems.xml`
+(⚠️ hay un `es_systems.xml.bak` viejo con una entrada `zsnes` **deshabilitada a propósito** — no
+reactivarla sin saber por qué se desactivó; este archivo activo solo debe tener `biginstinct`):
+```xml
+<systemList>
+    <system>
+        <name>biginstinct</name>
+        <fullname>Killer Instinct 1 &amp; 2</fullname>
+        <path>/mnt/hdd/roms/biginstinct</path>
+        <extension>.bighard</extension>
+        <command>/home/daniel/Applications/biginstinct/biginstinct %ROM%</command>
+        <platform>arcade</platform>
+        <theme>biginstinct</theme>
+    </system>
+</systemList>
+```
+Requiere reiniciar ES-DE (no relee `custom_systems` en caliente) — matar el proceso `es-de` alcanza,
+**se relanza solo** (hay un supervisor/wrapper, no hace falta relanzarlo a mano).
+
+**Logo/nombre custom del sistema (gotcha grande del tema `aura-es-de`):** el tema tiene varios
+"esquemas de color" (`ThemeColorScheme` en `es_settings.xml`) y cada uno usa una carpeta de imagen
+**distinta** para el logo del sistema, resuelta por el `<theme>` tag del sistema:
+| Esquema activo | Carpeta que usa | Variable |
+|---|---|---|
+| `logo-*` | `themes/aura-es-de/_inc/system-logo/<theme>.webp` | vía `systemImagePath` |
+| `controller-*` | `themes/aura-es-de/_inc/controllers/<theme>.webp` | vía `systemImagePath` |
+| `art-*` | `themes/aura-es-de/_inc/default-art/<theme>/<theme>-blur-full-no-char.webp` | vía `systemBackgroundPath` |
+
+Chequear `ThemeColorScheme` en `es_settings.xml` para saber cuál está activa (esta máquina usa
+`controller-violet`) y poner el archivo en la carpeta correcta — si no, ES-DE cae en blanco/sin
+imagen sin ningún error visible en el log. Convertir a webp (formato que usa el tema) con
+ImageMagick:
+```bash
+convert /ruta/al/logo.png -resize 800x800 \
+  ~/.emulationstation/ES-DE/themes/aura-es-de/_inc/controllers/biginstinct.webp
+```
+El **nombre/texto** que se ve en el carrusel (`system-carousel-horizontal.xml`) usa
+`${system.fullName}`, que sale directo del `<fullname>` de `es_systems.xml` — **no** de un
+`<systemName>` en `_inc/system-metadata/<name>.xml` (ese archivo existe como mecanismo separado de
+metadata — descripción, año, colores de paleta — pero no controla el texto del carrusel en esta
+vista). Para cambiar el nombre visible, editar `<fullname>` directamente.
+
+Agregar `biginstinct` como emulador a: `~/.config/esbgm/config.yaml` (`emulator_names`, sección
+7.5) y al botón EXIT de `arcade-control.sh` (`pkill -9 -f biginstinct`, sección 5) — mismo patrón
+que cualquier otro emulador nuevo.
+
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
 Cadena completa: **tty1 autologin → `.bash_profile` ejecuta `startx` → `.xinitrc` levanta
@@ -477,7 +615,7 @@ Este repo mantiene backups periódicos de configuración generados por
 config del arcade en sí). El más reciente:
 
 ```
-backups/arcade-config-backup-20260727-135931.tar.gz
+backups/arcade-config-backup-20260824-171016.tar.gz
 ```
 
 Incluye (además de retroarch/ES-DE/Cemu/PCSX2/samba/fstab/systemd de siempre): `~/.config/wireplumber`,
@@ -544,6 +682,49 @@ software, hay que re-emparejar físicamente cada control/periférico):
 | Wireless Controller (PS?) | `A4:53:85:43:C6:70` | sí | control |
 | WZ-BT5.0 | `D1:9A:2C:37:DD:C2` | **no** | headset BT sin uso — desconectado y `untrust`eado a propósito (ver sección 7, causaba interferencia). **No lo vuelvas a marcar como `trusted`** salvo que decidas usarlo de verdad como salida de audio (no recomendado: agrega latencia notable vs. HDMI). |
 
+## 10.5 Acceso remoto (NoMachine)
+
+Paquete `nomachine` (v9.6.3) ya instalado — viene en `packages-manual.txt`. El servicio
+(`nxserver.service`) está **deshabilitado por default, a propósito** (no se deja expuesto
+permanentemente). Para probar algo de forma remota (por ejemplo, verificar visualmente un fix sin
+estar físicamente en el gabinete):
+```bash
+sudo systemctl start nxserver      # solo para esta sesión, no persiste al reiniciar
+```
+Para dejarlo habilitado permanentemente (no es el estado por defecto de esta máquina):
+```bash
+sudo systemctl enable --now nxserver
+```
+Conectar con el cliente NoMachine a la IP de la máquina (puerto default 4000).
+
+## 10.6 Notas de red / DNS
+
+Dos problemas de resolución de nombres encontrados en esta sesión, ninguno relacionado con la
+config de la propia arcade:
+
+**Hostname local `arcade`/`arcade.local` intermitente.** El DNS externo configurado en la red (visto
+como `94.140.14.14`, AdGuard) falló varias veces durante la sesión sin causa clara. `ping` cae solo
+a mDNS (`arcade.local`) pero `ssh`/`scp` en Windows no siempre lo hacen automáticamente. Fallback más
+confiable: usar la IP directa de la máquina en la red local (verificar con
+`ping -4 arcade.local` desde Windows, o `ip a` / el router). Al usar una IP nueva por primera vez,
+`ssh` pide aceptar la host key — es la misma máquina, `-o StrictHostKeyChecking=accept-new` para no
+frenar en el prompt.
+
+**`richwhitehouse.com` (BigPEmu/BigInstinct) bloqueado por DNS del ISP.** Resuelve a `127.9.9.9`
+("walledgardenloopback.telefonica" en el PTR) contra el DNS del router — no es un bloqueo de
+Pi-hole/AdGuard local, es un walled garden a nivel ISP (Telefónica) para ese dominio específico, sin
+razón aparente (el sitio es benigno). Un DNS público externo sí resuelve la IP real:
+```bash
+dig @1.1.1.1 +short www.richwhitehouse.com    # o @8.8.8.8
+```
+Con la IP real en mano, bypasear el DNS local para esa descarga puntual con `curl --resolve`
+(no requiere tocar `/etc/hosts` ni `/etc/resolv.conf`):
+```bash
+curl --resolve www.richwhitehouse.com:443:<IP> -L -o archivo.tar.gz 'https://www.richwhitehouse.com/...'
+```
+La IP puede cambiar con el tiempo (hosting compartido) — volver a resolver con `dig` si el `curl`
+empieza a fallar.
+
 ## 11. Verificación post-reconstrucción
 
 - [ ] `uname -a` → kernel Debian 13 arrancando
@@ -555,3 +736,6 @@ software, hay que re-emparejar físicamente cada control/periférico):
 - [ ] Jugar ~30 min con música de fondo → sin cortes de audio
 - [ ] Samba visible desde otra máquina (`\\ARCADE\share`, `\\ARCADE\es-de`, `\\ARCADE\daniel`)
 - [ ] Botones físicos (RP2040) responden vía `arcade-control.sh`
+- [ ] Sistema "Atari Jaguar" visible en ES-DE, BigPEmu arranca una ROM de prueba
+- [ ] Sistema "Killer Instinct 1 & 2" visible en ES-DE con el logo/nombre custom (no dice "ARCADE")
+- [ ] 2 jugadores en Street of Rage Remake, direccional correcto en ambos controles

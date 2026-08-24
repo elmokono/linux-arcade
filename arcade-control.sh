@@ -11,6 +11,8 @@ elif pgrep -f pcsx > /dev/null; then
     EMU="pcsx2"
 elif pgrep -f cemu > /dev/null; then
     EMU="cemu"
+elif pgrep -f biginstinct > /dev/null; then
+    EMU="biginstinct"
 else
     EMU="none"
 fi
@@ -24,6 +26,7 @@ case "$KEY" in
         pkill -9 -f pcsx
         pkill -9 -f cemu
         pkill -9 -f steam
+        pkill -9 -f biginstinct
 
         # Ask wineserver to tear down the whole Windows session cleanly
         # (game exe + services.exe/explorer.exe/svchost.exe/etc all at
