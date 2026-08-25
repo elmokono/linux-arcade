@@ -67,6 +67,11 @@ copy_selected_files "$USER_HOME/.config/systemd/user"
 copy_selected_files "$USER_HOME/.config/wireplumber"
 copy_selected_files "$USER_HOME/.config/esbgm"
 
+# WirePlumber's persistent state (default sink/source choice + per-device
+# volume, e.g. the USB audio output's remembered volume) -- extensionless
+# files, not covered by copy_selected_files's extension filter.
+copy_path "$USER_HOME/.local/state/wireplumber"
+
 # Custom ES-DE system logo/name images for the "biginstinct" (Killer
 # Instinct) custom system: not covered by copy_selected_files, whose
 # extension filter deliberately excludes .webp/.svg to avoid bulk-copying

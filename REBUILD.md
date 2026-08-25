@@ -5,7 +5,7 @@ Guía para reconstruir esta máquina partiendo de un Debian recién instalado. C
 para que ese flujo *arranque* en una instalación nueva: paquetes, autologin/kiosko, red, audio, y los
 fixes puntuales que se fueron aplicando.
 
-Última actualización: backup `backups/arcade-config-backup-20260824-171016.tar.gz` (ver más abajo).
+Última actualización: backup `backups/arcade-config-backup-20260825-132843.tar.gz` (ver más abajo).
 
 ---
 
@@ -268,11 +268,11 @@ vivo (no alcanza con buscar solo "wine"), y `wmctrl -l` / `xwininfo -root -tree`
 ventana huérfana (`xdotool windowkill <id>` para destruirla si `wmctrl -c` no responde por no haber
 cliente vivo del otro lado).
 
-### 5.2.1 Direccional invertido/cruzado bajo Wine — `~/twin-gamepad-axis-swap.py`
+### 5.2.1 Direccional invertido/cruzado — `~/twin-gamepad-axis-swap.py`
 
 El "Twin USB Gamepad" reporta el eje X (izquierda/derecha) y el eje Y (arriba/abajo) **cruzados**
-específicamente cuando lo lee un juego bajo Wine (Street of Rage Remake) — no es un problema de
-RetroArch ni ES-DE, esos ya lo leían bien. Se probaron y **descartaron** antes de llegar al fix real:
+(y el eje Y además invertido) — un problema del hardware/driver en sí, no de RetroArch ni ES-DE (esos
+ya lo leían bien de fábrica). Se probaron y **descartaron** antes de llegar al fix real:
 - La pestaña "Controllers" de `winecfg` — no existe en Wine 10 (la sacaron).
 - El override clásico de registro `HKCU\Software\Wine\DirectInput\Joysticks\<nombre>\Axes` — no
   tiene ningún efecto en este build de Wine (el backend de dinput basado en SDL2 lo ignora).
@@ -282,22 +282,51 @@ RetroArch ni ES-DE, esos ya lo leían bien. Se probaron y **descartaron** antes 
 **Fix real:** `~/twin-gamepad-axis-swap.py` (en este repo) crea, vía `python3-evdev`, un joystick
 virtual por cada control físico (identificados por `phys` — `14.0-3/input0` = jugador 1,
 `14.0-4/input0` = jugador 2, **no** por el número de `eventN`, que se corre entre reinicios) con
-los ejes ya corregidos (X↔Y intercambiados, Y invertido — verificado a mano jugando). El `.desktop`
-del juego levanta el script en segundo plano antes de `wine` y lo mata al salir, apuntando a Wine
-solo a los virtuales vía `SDL_GAMECONTROLLER_IGNORE_DEVICES` (excluye los reales por vendor/product
-`0x0810/0xe001`) para que RetroArch/ES-DE sigan usando los reales sin cambios:
+los ejes ya corregidos (X↔Y intercambiados, Y invertido — verificado a mano jugando). El script
+además **agarra cada dispositivo real en modo exclusivo** (`InputDevice.grab()`, `EVIOCGRAB`)
+mientras corre — mientras el script está vivo, **nada más recibe eventos del dispositivo real**
+(ni siquiera ES-DE, que igual no tiene foco mientras hay un juego/launcher abierto). Esto no es
+opcional/cosmético, ver el gotcha de Heroic más abajo.
+
+Uso genérico en cualquier `.desktop` (Wine o no):
+```ini
+Exec=bash -c '/home/daniel/twin-gamepad-axis-swap.py & SWAPPID=$!; SDL_GAMECONTROLLER_IGNORE_DEVICES="0x0810/0xe001" <programa>; kill $SWAPPID 2>/dev/null'
+```
+Ejemplo real (Street of Rage Remake, con el `cd` porque el juego necesita su propio directorio de
+trabajo — sección 5.2):
 ```ini
 Exec=bash -c 'cd "/mnt/hdd/roms/windows/SORRv52"; /home/daniel/twin-gamepad-axis-swap.py & SWAPPID=$!; SDL_GAMECONTROLLER_IGNORE_DEVICES="0x0810/0xe001" wine SorR.exe; kill $SWAPPID 2>/dev/null'
 ```
-**⚠️ El `cd` tiene que ir en su propia sentencia (`;`), no encadenado con `&&` justo antes del `&`**
-que levanta el script en segundo plano — `cd "X" && script.py &` mete TODO (`cd` incluido) en un
-subshell backgroundeado, y el `cd` nunca afecta al shell principal donde corre `wine` después,
-reproduciendo el mismo "ShellExecuteEx failed: File not found" de la sección 5.2 (pasó una vez acá,
-con el juego "colgado" ~150s hasta que Wine tiraba el error).
+**⚠️ El `cd` (cuando hace falta) tiene que ir en su propia sentencia (`;`), no encadenado con `&&`
+justo antes del `&`** que levanta el script en segundo plano — `cd "X" && script.py &` mete TODO
+(`cd` incluido) en un subshell backgroundeado, y el `cd` nunca afecta al shell principal donde corre
+el programa real después, reproduciendo el mismo "ShellExecuteEx failed: File not found" de la
+sección 5.2 (pasó una vez acá, con el juego "colgado" ~150s hasta que Wine tiraba el error).
 
-Si se agrega otro juego de Wine con el mismo control y el mismo problema, reusar el script tal cual
-(ya soporta los 2 jugadores en un solo proceso) — no hace falta tocarlo, solo el `Exec=` del nuevo
-`.desktop`.
+**Gotcha grande — `SDL_GAMECONTROLLER_IGNORE_DEVICES` no sirve para todo.** Esa variable solo la
+consulta SDL2 (por eso funciona con Wine, cuyo dinput es SDL2-backed). **Electron/Chromium (Heroic
+Games Launcher, sección 5.5) lee evdev crudo y la ignora por completo** — con el dispositivo real +
+el virtual presentes a la vez, cada movimiento de la palanca se traducía en **2 inputs simultáneos**
+(ej. arriba = arriba + derecha, la suma de la señal real sin filtrar más la corregida). Por eso el
+script agarra el dispositivo real en exclusiva (`grab()`) en vez de confiar en que el programa lo
+ignore — así cualquier consumidor de gamepads, sea SDL2, Electron, o lo que sea, solo puede ver el
+virtual ya corregido. Confirmado funcionando en ambos casos (Wine y Electron) con este mecanismo.
+
+Si se agrega otro juego/launcher con el mismo problema, reusar el script tal cual (ya soporta los 2
+jugadores en un solo proceso) — no hace falta tocarlo, solo el `Exec=` del nuevo `.desktop`.
+
+**DXVK instalado en el prefijo compartido** (`winetricks -q dxvk`, en `~/.wine`) — traduce DirectX
+9/10/11 a Vulkan, mejora rendimiento/compatibilidad de juegos DX modernos bajo Wine. Confirmado
+funcionando (usa la iGPU Intel vía Mesa) con Ori and the Will of the Wisps. Reinstalar si se recrea
+el prefijo:
+```bash
+WINEPREFIX=/home/daniel/.wine winetricks -q dxvk
+```
+
+**Ejemplo de juego moderno funcionando:** `Ori and the Will of the Wisps` (Unity, DX11, 16GB) —
+mismo patrón exacto que Street of Rage Remake (`.desktop` con `cd` en su propia sentencia +
+`exec wine oriwotw.exe`), sin necesidad de redistribuibles extra ni tocar nada más. Proceso real:
+`oriwotw.exe`.
 
 ## 5.3 Atari Jaguar — BigPEmu (build nativo de Linux)
 
@@ -405,6 +434,57 @@ vista). Para cambiar el nombre visible, editar `<fullname>` directamente.
 Agregar `biginstinct` como emulador a: `~/.config/esbgm/config.yaml` (`emulator_names`, sección
 7.5) y al botón EXIT de `arcade-control.sh` (`pkill -9 -f biginstinct`, sección 5) — mismo patrón
 que cualquier otro emulador nuevo.
+
+## 5.5 Heroic Games Launcher (Epic / GOG / Amazon Games)
+
+Ya instalado vía Flatpak (`com.heroicgameslauncher.hgl`, Flathub) — si hay que reinstalarlo:
+```bash
+flatpak install flathub com.heroicgameslauncher.hgl
+```
+Permisos del sandbox ya vienen con `devices=all` (necesario para que vea el joystick, incluido el
+virtual del script de la sección 5.2.1) — no hace falta tocar nada de `flatpak override`.
+
+`.desktop` en `/mnt/hdd/roms/emulators/` apuntando al wrapper exportado por flatpak, **con el
+joystick virtual agarrando el dispositivo real en exclusiva** (ver 5.2.1 — Electron ignora
+`SDL_GAMECONTROLLER_IGNORE_DEVICES`, así que sin el `grab()` el direccional queda duplicado/roto):
+```ini
+[Desktop Entry]
+Name=Heroic Games Launcher
+Comment=Epic Games / GOG / Amazon Games Launcher
+Exec=bash -c '/home/daniel/twin-gamepad-axis-swap.py & SWAPPID=$!; SDL_GAMECONTROLLER_IGNORE_DEVICES="0x0810/0xe001" /var/lib/flatpak/exports/bin/com.heroicgameslauncher.hgl; kill $SWAPPID 2>/dev/null'
+Icon=/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps/com.heroicgameslauncher.hgl.png
+Terminal=false
+Type=Application
+Categories=Game;
+```
+Agregar `heroic` como emulador a `~/.config/esbgm/config.yaml` y al botón EXIT de
+`arcade-control.sh` (`pkill -9 -f heroic` — mata todo el árbol de procesos de Electron/bwrap, el
+string "heroic" aparece en el path de `--user-data-dir` de cada subproceso aunque no esté en su
+nombre corto), mismo patrón que cualquier otro emulador.
+
+No se hizo backup de `~/.var/app/com.heroicgameslauncher.hgl/` (config/sesión de Heroic) a
+propósito — ahí vive el login de Epic/GOG entre otras cosas, mismo criterio que con las credenciales
+de ScreenScraper (sección 8): no vale la pena el riesgo de guardar tokens de sesión en el repo.
+Reloguearse a mano después de una reconstrucción.
+
+**Gotcha: un juego lanzado desde Heroic (Epic/GOG vía Proton/umu) puede quedar en "Playing" para
+siempre aunque el juego ya se haya cerrado solo.** Pasó con Wonder Boy: The Dragon's Trap — el log
+propio del juego (`<carpeta del juego>/exe64/*.log` o similar, buscar `find <carpeta> -iname
+'*.log'`) mostraba que cargó bien, llegó a la pantalla de título, y se cerró limpio
+(`App close()` / sin errores) — pero el proceso wrapper de `umu`/GE-Proton
+(`umu --verb=waitforexitandrun`) no detectó esa salida y quedó colgado indefinidamente, así que
+Heroic seguía mostrando "Playing". En el log de lanzamiento aparecen errores de GameMode intentando
+hablar por D-Bus con `org.freedesktop.portal.Desktop` (`timed out`) — no son la causa del cuelgue en
+sí (el juego corrió igual), pero son un síntoma esperable de este kiosko: no hay `xdg-desktop-portal`
+corriendo (no es una sesión GNOME/KDE completa), y no vale la pena instalarlo solo para esto. Fix
+manual si vuelve a pasar (el juego termina pero Heroic no se entera):
+```bash
+pkill -9 -f umu_run.py
+pkill -9 -f 'GE-Proton'
+pkill -9 -f gamemoderun
+```
+Confirmar primero con el log propio del juego que realmente terminó (no asumir), antes de matar el
+wrapper a lo bruto.
 
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
@@ -608,6 +688,30 @@ WantedBy=multi-user.target
 sudo systemctl daemon-reload && sudo systemctl enable --now cpu-performance.service
 ```
 
+### 7.6 Volumen del USB en 0% al arrancar (no es un reseteo random)
+
+Salida de audio real: **USB Audio and HID Analog Stereo** (no la HDMI — confirmar cuál es la activa
+con `wpctl status`, puede haber cambiado del setup original con TV por HDMI documentado más arriba
+en esta sección; a la fecha de esta nota es el USB). El volumen arrancaba en 0% en cada boot —
+causa real: WirePlumber **recuerda y restaura fielmente** el último volumen guardado en su estado
+persistente, y ese estado tenía guardado 0. No hay nada reseteándolo activamente, es que quedó
+guardado así en algún momento. Confirmar/arreglar:
+```bash
+wpctl status                    # buscar el sink con * (default) y su vol
+wpctl set-volume <id> 0.60      # id del sink "USB Audio and HID Analog Stereo"
+```
+Esto actualiza automáticamente `~/.local/state/wireplumber/default-routes` (persiste solo, no hay
+que tocar el archivo a mano). El valor ahí adentro se ve distinto al que muestra `wpctl` (ej. `0.60`
+en `wpctl` puede guardarse como `~0.216` en el archivo) — es la curva cúbica de volumen que usa
+PipeWire internamente, no un bug ni una unidad distinta. Verificado que sobrevive a un
+`systemctl --user restart wireplumber` (equivalente a lo que pasa en cada boot real).
+
+Si el dispositivo default alguna vez no es el correcto, forzarlo (queda guardado igual de persistente
+en `~/.local/state/wireplumber/default-nodes`):
+```bash
+wpctl set-default <id>
+```
+
 ## 8. Restaurar configuración desde backup
 
 Este repo mantiene backups periódicos de configuración generados por
@@ -615,7 +719,7 @@ Este repo mantiene backups periódicos de configuración generados por
 config del arcade en sí). El más reciente:
 
 ```
-backups/arcade-config-backup-20260824-171016.tar.gz
+backups/arcade-config-backup-20260825-132843.tar.gz
 ```
 
 Incluye (además de retroarch/ES-DE/Cemu/PCSX2/samba/fstab/systemd de siempre): `~/.config/wireplumber`,
@@ -730,7 +834,8 @@ empieza a fallar.
 - [ ] `uname -a` → kernel Debian 13 arrancando
 - [ ] `lsblk -f` → `/mnt/hdd` montado, ROMs visibles en `/mnt/hdd/roms`
 - [ ] Reinicio en frío → llega solo a ES-DE sin login manual
-- [ ] `wpctl status` → sink por defecto es el HDMI hacia la TV
+- [ ] `wpctl status` → sink por defecto es "USB Audio and HID Analog Stereo" al ~60% (sección 7.6;
+  confirmar cuál es la salida real antes de asumir HDMI o USB, puede haber cambiado el hardware)
 - [ ] `cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` → `performance` todos
 - [ ] `bluetoothctl info D1:9A:2C:37:DD:C2` → `Trusted: no`
 - [ ] Jugar ~30 min con música de fondo → sin cortes de audio
@@ -739,3 +844,6 @@ empieza a fallar.
 - [ ] Sistema "Atari Jaguar" visible en ES-DE, BigPEmu arranca una ROM de prueba
 - [ ] Sistema "Killer Instinct 1 & 2" visible en ES-DE con el logo/nombre custom (no dice "ARCADE")
 - [ ] 2 jugadores en Street of Rage Remake, direccional correcto en ambos controles
+- [ ] "Ori and the Will of the Wisps" abre y corre bien desde Emulators (ejemplo Wine moderno + DXVK)
+- [ ] "Heroic Games Launcher" abre desde Emulators, direccional de la palanca correcto en su UI
+      (sin el grab exclusivo del joystick virtual, queda duplicado — sección 5.2.1/5.5)

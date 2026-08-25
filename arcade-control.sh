@@ -13,6 +13,10 @@ elif pgrep -f cemu > /dev/null; then
     EMU="cemu"
 elif pgrep -f biginstinct > /dev/null; then
     EMU="biginstinct"
+elif pgrep -f oriwotw > /dev/null; then
+    EMU="oriwotw"
+elif pgrep -f heroic > /dev/null; then
+    EMU="heroic"
 else
     EMU="none"
 fi
@@ -27,6 +31,8 @@ case "$KEY" in
         pkill -9 -f cemu
         pkill -9 -f steam
         pkill -9 -f biginstinct
+        pkill -9 -f oriwotw
+        pkill -9 -f heroic
 
         # Ask wineserver to tear down the whole Windows session cleanly
         # (game exe + services.exe/explorer.exe/svchost.exe/etc all at

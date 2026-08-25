@@ -11,10 +11,17 @@ DirectInput registry axis override (HKCU\\Software\\Wine\\DirectInput\\
 Joysticks\\<name>\\Axes), nor its Game Controllers test panel (joy.cpl,
 no calibration option in this Wine build) had any effect (SDL2-backed
 dinput ignores the old registry override), so the fix happens one level
-down: private virtual devices with the axes already corrected, which
-Wine is pointed at instead of the real ones via
-SDL_GAMECONTROLLER_IGNORE_DEVICES (see SORRv52's .desktop). RetroArch
-and ES-DE keep reading the real devices directly and are unaffected.
+down: private virtual devices with the axes already corrected. Wine
+(SDL2-backed dinput) can be pointed away from the real devices with
+SDL_GAMECONTROLLER_IGNORE_DEVICES, but Electron/Chromium (Heroic
+Games Launcher) reads raw evdev directly and ignores that env var
+entirely -- with both devices present it registers both the real
+(wrong-axis) and virtual (corrected) input at once, e.g. stick up
+firing as "up + right" simultaneously. So this script grabs each real
+device exclusively (EVIOCGRAB) while running: nothing else, including
+ES-DE, sees the real device's events until this process exits -- only
+the corrected virtual one is visible. That's fine in practice since
+ES-DE isn't focused while a game/launcher using this script is open.
 
 Mirrors both player 1 and player 2 ports in one process (one thread per
 port) so a single background daemon + kill covers 2-player local co-op.
@@ -65,9 +72,11 @@ def mirror(real, virtual_product, label):
         ],
     }
 
+    real.grab()
+
     with UInput(virtual_events, name=f"Twin USB Gamepad (axis-fixed {label})",
                 vendor=VIRTUAL_VENDOR, product=virtual_product, version=0x0110) as virtual:
-        print(f"twin-gamepad-axis-swap[{label}]: mirroring {real.path} -> {virtual.device.path}",
+        print(f"twin-gamepad-axis-swap[{label}]: mirroring {real.path} -> {virtual.device.path} (grabbed)",
               file=sys.stderr)
         for event in real.read_loop():
             if event.type == ecodes.EV_ABS and event.code == ecodes.ABS_X:
