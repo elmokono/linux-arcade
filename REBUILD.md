@@ -467,24 +467,38 @@ propósito — ahí vive el login de Epic/GOG entre otras cosas, mismo criterio 
 de ScreenScraper (sección 8): no vale la pena el riesgo de guardar tokens de sesión en el repo.
 Reloguearse a mano después de una reconstrucción.
 
-**Gotcha: un juego lanzado desde Heroic (Epic/GOG vía Proton/umu) puede quedar en "Playing" para
-siempre aunque el juego ya se haya cerrado solo.** Pasó con Wonder Boy: The Dragon's Trap — el log
-propio del juego (`<carpeta del juego>/exe64/*.log` o similar, buscar `find <carpeta> -iname
-'*.log'`) mostraba que cargó bien, llegó a la pantalla de título, y se cerró limpio
-(`App close()` / sin errores) — pero el proceso wrapper de `umu`/GE-Proton
+**Gotcha grande — GameMode cuelga los lanzamientos en este kiosko, desactivarlo globalmente.**
+Este kiosko no corre una sesión de escritorio completa (no hay `xdg-desktop-portal`), así que
+GameMode (`useGameMode`, activado por default en Heroic) intenta registrar el juego vía D-Bus con
+`org.freedesktop.portal.Desktop` y **nunca lo encuentra** — cada intento tarda **120 segundos en
+tirar timeout** antes de reintentar, y se vieron 4+ reintentos seguidos en un solo lanzamiento (varios
+minutos perdidos antes de que el juego arranque, o directamente nunca llega a arrancar). Confirmado
+con Wonder Boy: The Dragon's Trap tanto en un intento que **sí llegó a correr** (bien lento) como en
+otro que **nunca arrancó** — mismo log de errores de D-Bus/GameMode en ambos casos, solo cambia
+cuánto tarda en darse por vencido.
+
+**Fix aplicado — desactivado globalmente**, no hace falta tocarlo juego por juego
+(`~/.var/app/com.heroicgameslauncher.hgl/config/heroic/config.json`, con Heroic cerrado):
+```bash
+sed -i 's/"useGameMode": true,/"useGameMode": false,/' \
+  ~/.var/app/com.heroicgameslauncher.hgl/config/heroic/config.json
+```
+Si algún juego ya instalado tiene su propio override a `true` (config per-juego pisa el default),
+desactivarlo también desde Heroic: click derecho → Settings → General → "Use GameMode".
+
+**Gotcha relacionado: un juego puede quedar en "Playing" para siempre aunque ya se haya cerrado
+solo.** Pasó en el caso donde el juego sí corrió: su propio log (`<carpeta del juego>/exe64/*.log` o
+similar, buscar `find <carpeta> -iname '*.log'`) mostraba que cargó bien, llegó a la pantalla de
+título, y se cerró limpio (`App close()` / sin errores) — pero el proceso wrapper de `umu`/GE-Proton
 (`umu --verb=waitforexitandrun`) no detectó esa salida y quedó colgado indefinidamente, así que
-Heroic seguía mostrando "Playing". En el log de lanzamiento aparecen errores de GameMode intentando
-hablar por D-Bus con `org.freedesktop.portal.Desktop` (`timed out`) — no son la causa del cuelgue en
-sí (el juego corrió igual), pero son un síntoma esperable de este kiosko: no hay `xdg-desktop-portal`
-corriendo (no es una sesión GNOME/KDE completa), y no vale la pena instalarlo solo para esto. Fix
-manual si vuelve a pasar (el juego termina pero Heroic no se entera):
+Heroic seguía mostrando "Playing". Con `useGameMode=false` este caso puntual debería ser menos
+frecuente (una fuente de cuelgues menos en el medio), pero si vuelve a pasar, el fix manual es matar
+el wrapper a mano (confirmar primero con el log propio del juego que realmente terminó, no asumir):
 ```bash
 pkill -9 -f umu_run.py
 pkill -9 -f 'GE-Proton'
 pkill -9 -f gamemoderun
 ```
-Confirmar primero con el log propio del juego que realmente terminó (no asumir), antes de matar el
-wrapper a lo bruto.
 
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
