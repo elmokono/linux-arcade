@@ -1,0 +1,4 @@
+*.sh text eol=lf
+*.py text eol=lf
+packages-manual.txt text eol=lf
+files/** text eol=lf

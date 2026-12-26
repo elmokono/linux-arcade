@@ -1,0 +1,6 @@
+#!/bin/bash
+
+export SDL_JOYSTICK_DRIVER=linux
+export SDL_GAMECONTROLLERCONFIG="030000001008000001e0000001000000,Twin USB Gamepad,leftx:a0,lefty:a1,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,back:b8,start:b9"
+
+exec /home/daniel/Applications/ES-DE_x64.AppImage --debug --home /home/daniel/.emulationstation

@@ -5,20 +5,34 @@ Guía para reconstruir esta máquina partiendo de un Debian recién instalado. C
 para que ese flujo *arranque* en una instalación nueva: paquetes, autologin/kiosko, red, audio, y los
 fixes puntuales que se fueron aplicando.
 
-Última actualización: backup `backups/arcade-config-backup-20260825-132843.tar.gz` (ver más abajo).
+Última actualización: 2026-12-26 (re-auditoría completa del arcade contra el repo). Último backup de
+config: `backups/arcade-config-backup-20260825-132843.tar.gz` (ver más abajo).
+
+**¿Clonar a una segunda máquina en vez de reconstruir?** → sección 12 (`clone-to-arcade2.sh`).
 
 ---
 
 ## 0. Antes de empezar: qué disco es cuál
 
-```
-sda  → disco del sistema (/, /boot/efi, swap)       ← este es el que se reinstala
-sdb  → disco secundario "SHARE"/BATOCERA, montado en /mnt/hdd  ← ROMs, saves, media, backups
-```
+Hardware de referencia: Intel N95 (Alder Lake-N, iGPU UHD), 8 GB RAM, wifi Realtek RTL8821CE.
 
-**Si `sdb` no se toca/formatea, los ROMs y la media del scraper sobreviven a una reinstalación
+| Disco | Modelo | Uso |
+|---|---|---|
+| SSD 256 GB | `RS256GSSD310` | sistema: `/boot/efi` (vfat), `/` (ext4), swap ← **este es el que se reinstala** |
+| HDD 250 GB | `WDC WD2500BEVT` | `/mnt/hdd` (ext4, UUID `833c22e5-…`) — ROMs, saves, media, música |
+
+⚠️ **No te guíes por `sda`/`sdb`**: el kernel los numera según el orden en que detecta los discos y
+se invierte entre arranques/placas (en 2026-12 el HDD era `sda` y el SSD `sdb`). Usar `lsblk -o
+NAME,SIZE,MODEL,MOUNTPOINT` y guiarse por modelo/tamaño, y siempre UUID en `fstab`.
+
+**Si el HDD no se toca/formatea, los ROMs y la media del scraper sobreviven a una reinstalación
 completa del sistema operativo.** No hace falta restaurar ROMs desde ningún backup salvo que ese
 disco se haya perdido/formateado.
+
+⚠️ **Excepción: `~/roms2/` (≈37 GB) vive en el SSD, no en el HDD** — `fbneo` y `x68000` se ven
+dentro de `/mnt/hdd/roms/` por bind mounts (sección 4), pero físicamente están en el disco del
+sistema. Una reinstalación del SSD los borra; hay que copiarlos aparte antes (o usar el script de la
+sección 12, que los incluye).
 
 ---
 
@@ -44,13 +58,24 @@ el arcade — omitilo salvo que también uses eso acá.)
 ## 3. Paquetes
 
 Lista completa de paquetes marcados como manuales en el sistema actual: **`packages-manual.txt`**
-(en este repo, 330 líneas — incluye tanto lo esencial del arcade como el entorno de escritorio
-Cinnamon/GNOME que queda de la instalación base "desktop" de Debian).
+(en este repo, 335 líneas, regenerada 2026-12-26 con `apt-mark showmanual | LC_ALL=C sort` —
+incluye tanto lo esencial del arcade como el entorno de escritorio Cinnamon/GNOME que queda de la
+instalación base "desktop" de Debian).
+
+Repos APT: solo los oficiales de Debian (`trixie`, `trixie-security`, `trixie-updates`, con
+`main contrib non-free non-free-firmware`) — no hay repos de terceros en `sources.list.d`.
 
 ```bash
 sudo apt update
-xargs -a packages-manual.txt sudo apt install -y
+grep -vxE 'sunshine|nomachine' packages-manual.txt | xargs sudo apt install -y
 ```
+`sunshine` (2025.924.154138, LizardByte) y `nomachine` (9.6.3) **no vienen de ningún repo**: se
+instalaron con `.deb` sueltos, por eso se filtran arriba. Si se quieren, bajar los `.deb` de sus
+sitios e instalarlos aparte. Los dos están deshabilitados por default (secciones 10.5 y 10.7).
+
+Agregados desde la versión anterior de la lista: `wine` (10.0, Debian — antes venía solo como
+dependencia de `winetricks`), `mangohud`, `mame-tools` (`chdman`, para convertir ISOs a CHD),
+`vkd3d-compiler`, `libvulkan1`.
 
 Núcleo específico del arcade dentro de esa lista (por si preferís una instalación mínima sin
 Cinnamon/GNOME completo):
@@ -94,8 +119,20 @@ cambiar si se reparticiona). Después: `sudo mkdir -p /mnt/hdd && sudo mount -a`
 
 ## 5. Emuladores y frontend (ver también `README.MD`)
 
-- **ES-DE**: AppImage en `~/Applications/ES-DE_x64.AppImage`. Instalación activa/usada:
-  `~/.emulationstation/ES-DE/` (⚠️ no `~/ES-DE/`, esa quedó sin usar).
+- **ES-DE**: AppImage en `~/Applications/ES-DE_x64.AppImage` — **versión 3.7.9** (actualizada
+  2026-10-11; las anteriores quedaron como `ES-DE_x64.AppImage_3.4.0.OLD` / `_3.4.1.OLD`, se pueden
+  borrar). Instalación activa/usada: `~/.emulationstation/ES-DE/` (⚠️ no `~/ES-DE/`, esa quedó sin
+  usar).
+  Se lanza vía el wrapper **`/usr/local/bin/emulationstation`** (copia en `files/usr/local/bin/` de
+  este repo), que es lo que ejecuta `.xinitrc`. Fuerza el driver de joystick `linux` de SDL y
+  define el mapeo del "Twin USB Gamepad" para ES-DE, y pasa `--home ~/.emulationstation`:
+  ```bash
+  #!/bin/bash
+  export SDL_JOYSTICK_DRIVER=linux
+  export SDL_GAMECONTROLLERCONFIG="030000001008000001e0000001000000,Twin USB Gamepad,leftx:a0,lefty:a1,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,back:b8,start:b9"
+  exec /home/daniel/Applications/ES-DE_x64.AppImage --debug --home /home/daniel/.emulationstation
+  ```
+  Al actualizar ES-DE basta con reemplazar el AppImage (mismo nombre), el wrapper no cambia.
 - **PCSX2**: AppImage en `~/Applications/pcsx2-v2.6.3-linux-appimage-x64-Qt.AppImage`.
 - **RetroArch**: instalado vía APT (no Flatpak). Cores bajados de
   `https://buildbot.libretro.com/stable/1.22.2/linux/x86_64/` a `/usr/lib/x86_64-linux-gnu/libretro/`.
@@ -104,6 +141,10 @@ cambiar si se reparticiona). Después: `sudo mkdir -p /mnt/hdd && sudo mount -a`
   `/usr/local/bin/Skyscraper`.
 - **`~/sync_es.sh`**: pega gamelists/media generados por Skyscraper hacia la estructura que ES-DE
   realmente lee (`~/.emulationstation/ES-DE/gamelists/<sistema>/` y `downloaded_media/<sistema>/`).
+  Usa `rsync -au` (solo copia lo nuevo) y al final **convierte todos los PNG de
+  `downloaded_media` a JPG (calidad 85) y borra los PNG** para ahorrar espacio/memoria — requiere
+  `imagemagick` (`mogrify`) y `rsync`. (La copia del repo estuvo desactualizada hasta 2026-12; la
+  versión con conversión a JPG es la que corría en el arcade.)
 - **`~/arcade-control.sh`**: recibe teclas del RP2040-Zero (EXIT/RESET/PAUSE) y actúa sobre el
   emulador corriendo (mata procesos, relanza ES-DE, envía teclas a RetroArch/PCSX2/Cemu). El botón
   **EXIT** mata por nombre de proceso: `retroarch`, `pcsx`, `cemu`, `steam`, `wineserver`,
@@ -500,6 +541,52 @@ pkill -9 -f 'GE-Proton'
 pkill -9 -f gamemoderun
 ```
 
+## 5.6 Steam (juegos nativos / Proton)
+
+`steam:i386` de Debian (`/usr/games/steam`), instalación en `~/.steam/debian-installation/`
+(**≈41 GB**, en el SSD, no en el HDD). Juegos instalados a 2026-12: Capcom Arcade Stadium, Cuphead,
+FIGHTING EX LAYER, Stumble Guys, Super Street Fighter IV - Arcade Edition, más `Proton -
+Experimental` y los runtimes `SteamLinuxRuntime_sniper` / `_4`.
+
+Se lanzan desde ES-DE con `.desktop` en `/mnt/hdd/roms/emulators/` que solo llaman a Steam por
+ID (los genera el propio Steam con "Crear acceso directo"):
+```ini
+[Desktop Entry]
+Name=FIGHTING EX LAYER
+Exec=steam steam://rungameid/871200
+Icon=steam_icon_871200
+Type=Application
+```
+Además está el sistema `steam` de ES-DE (`/mnt/hdd/roms/steam/`, `Steam.steam` + `steam.sh`).
+El botón EXIT ya mata `steam` (sección 5) y `esbgm` ya lo reconoce (sección 7.5).
+
+Al migrar a otra máquina conviene copiar `~/.steam` entero (más rápido que re-bajar todo);
+`steamapps/shadercache` (≈6 GB) se puede excluir, se regenera solo. La sesión de Steam puede pedir
+re-login/Steam Guard en la máquina nueva.
+
+## 5.7 Otros juegos de Windows agregados (2026-10/11)
+
+En `/mnt/hdd/roms/windows/`, junto a SORRv52 y Ori: `Contra Operation Galuga`,
+`TMNT - Shredder's Revenge` (y la carpeta del repack de instalación `[FitGirl Repack]`, que se
+puede borrar una vez instalado) y `Terminator 2D - NO FATE`. **Todavía no tienen `.desktop`
+propio** — para que aparezcan como juego lanzable en ES-DE, crear uno con el mismo patrón de la
+sección 5.2.1 (`cd` a su carpeta + `twin-gamepad-axis-swap.py` + `wine <exe>`). Ejecutables:
+`ContraOG.exe`, y los que correspondan en las carpetas de TMNT/T2 (`find <carpeta> -maxdepth 1
+-iname '*.exe'`).
+
+## 5.8 Restos sin uso (no restaurar)
+
+Detectados en la auditoría de 2026-12, quedan documentados para no confundirlos con algo necesario:
+- `~/.local/share/applications/spartanport.desktop` + `~/.local/share/spartanport/` (port de PC
+  de God of War III): el AppImage al que apunta (`~/roms2/gow3/`) ya no existe.
+- `~/.local/share/applications/Game Menu Daemon.desktop` → `~/scripts/game-menu-daemon.sh`, que no
+  existe.
+- `/mnt/hdd/roms/wii/` vacío (los saves de Dolphin del core de RetroArch sí existen, en
+  `~/.config/retroarch/saves/dolphin-emu/`).
+- `~/ES-DE/`, `~/no_usado/`, `~/backup_arcade/`, `arcade_backup_*.tar.gz` y
+  `arcade-config-backup-*.tar.gz` en `~/`, `ES-DE_x64.AppImage_*.OLD`.
+- `ollama` (`/usr/local/bin/ollama`, servicio deshabilitado).
+
 ## 6. Arranque en modo kiosko (autologin → ES-DE)
 
 Cadena completa: **tty1 autologin → `.bash_profile` ejecuta `startx` → `.xinitrc` levanta
@@ -843,6 +930,32 @@ curl --resolve www.richwhitehouse.com:443:<IP> -L -o archivo.tar.gz 'https://www
 La IP puede cambiar con el tiempo (hosting compartido) — volver a resolver con `dig` si el `curl`
 empieza a fallar.
 
+## 10.7 VNC (x11vnc) y Sunshine
+
+**`x11vnc.service` está habilitado** (`/etc/systemd/system/x11vnc.service`, copia en
+`files/etc/systemd/system/`): comparte la pantalla real `:0` por VNC en el puerto 5900, con la
+contraseña de `~/.vnc/passwd` (`~/.vnc` es symlink a `~/.config/tigervnc`). Sirve para ver/controlar
+el kiosko desde otra PC sin NoMachine.
+
+**`sunshine.service`** (host de streaming tipo Moonlight) existe pero está **deshabilitado**. Para
+usarlo: `sudo systemctl start sunshine` (UI web en `https://<ip>:47990`).
+
+## 10.8 udev: symlinks fijos por jugador
+
+`/etc/udev/rules.d/99-arcade-controllers.rules` (copia en `files/etc/udev/rules.d/`):
+```
+SUBSYSTEM=="input", KERNEL=="event*", KERNELS=="1-3", SYMLINK+="input/player1"
+SUBSYSTEM=="input", KERNEL=="event*", KERNELS=="1-4", SYMLINK+="input/player2"
+```
+Crea `/dev/input/player1` y `/dev/input/player2` según el **puerto USB físico** (no según el orden
+en que se detectan). ⚠️ Los números de puerto (`1-3`, `1-4`) dependen de la placa: en otra máquina
+hay que averiguarlos con los controles enchufados y reescribir la regla:
+```bash
+for d in /dev/input/by-id/*Twin*event*; do udevadm info -q path -n "$d"; done
+# buscar el segmento "usb1/1-X/" → KERNELS=="1-X"
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
 ## 11. Verificación post-reconstrucción
 
 - [ ] `uname -a` → kernel Debian 13 arrancando
@@ -861,3 +974,57 @@ empieza a fallar.
 - [ ] "Ori and the Will of the Wisps" abre y corre bien desde Emulators (ejemplo Wine moderno + DXVK)
 - [ ] "Heroic Games Launcher" abre desde Emulators, direccional de la palanca correcto en su UI
       (sin el grab exclusivo del joystick virtual, queda duplicado — sección 5.2.1/5.5)
+- [ ] `ls -l /dev/input/player1 /dev/input/player2` → existen los dos (sección 10.8)
+- [ ] Un juego de Steam (ej. FIGHTING EX LAYER) abre desde Emulators
+- [ ] `systemctl is-active x11vnc` → `active`, y se puede conectar por VNC al puerto 5900
+
+## 12. Clonar el arcade a una segunda máquina (`clone-to-arcade2.sh`)
+
+Para armar una copia (arcade2) sin rehacer todo a mano. El script **se corre en la máquina nueva**
+y trae todo desde el arcade original por la red (SSH + rsync), así que alcanza con que estén en el
+mismo wifi. Es re-ejecutable por pasos: si algo se corta, se vuelve a correr el mismo paso y rsync
+retoma donde quedó.
+
+**Caso previsto: el HDD de ROMs se mueve físicamente al arcade2.** Por eso las ROMs no viajan por
+la red; el `fstab` del arcade2 usa el mismo UUID del HDD (es el mismo disco), con `nofail` para
+que arranque igual mientras el disco no esté conectado. Lo que sí viaja es lo que está en el SSD
+(≈85 GB después de exclusiones, incluidos `~/roms2` 37 GB y Steam 41 GB) — por wifi, del orden de
+2-4 h. Si se puede, un cable Ethernet entre el arcade2 y el router lo acelera mucho.
+
+### Pasos
+
+1. **Instalar Debian 13 netinst amd64** en arcade2 (`debian-13.x.x-amd64-netinst.iso` de
+   debian.org, grabado con Rufus/balenaEtcher):
+   - Usuario **`daniel`** (las rutas `/home/daniel/...` están hardcodeadas en todos lados), hostname
+     **`ARCADE2`**.
+   - Contraseña de root **vacía** → así el instalador le da `sudo` a daniel directamente.
+   - En "Software selection": desmarcar todo el escritorio, dejar solo **SSH server** + utilidades
+     estándar (el script instala después exactamente los paquetes del arcade, Cinnamon/GNOME
+     incluido).
+   - Con el HDD de ROMs **desconectado** durante la instalación, para no formatearlo por error.
+2. Desde la PC: `scp clone-to-arcade2.sh daniel@arcade2:~/` (o copiarlo en un USB).
+3. En arcade2: `chmod +x clone-to-arcade2.sh && ./clone-to-arcade2.sh`
+   (corre todos los pasos: `keys apt extras etc home finalize`; se pueden pasar sueltos, ej.
+   `./clone-to-arcade2.sh home`). Si `arcade` no resuelve: `SRC=daniel@192.168.0.195 ./clone-to-arcade2.sh`.
+   El paso `keys` pide la contraseña del arcade una vez (y la de sudo del arcade si hay que
+   instalarle `rsync`, que no venía instalado).
+4. Apagar el arcade original, **pasar el HDD** al arcade2, arrancar y verificar `/mnt/hdd`.
+5. Pendientes manuales que el script no puede hacer:
+   - `sudo smbpasswd -a daniel` (sección 9).
+   - Ajustar la regla udev a los puertos USB de la placa nueva (sección 10.8).
+   - Volumen y salida de audio por defecto (sección 7.6) — puede ser otro dispositivo.
+   - Re-emparejar controles Bluetooth (sección 10).
+   - Steam / Heroic pueden pedir re-login.
+   - Si los botones físicos usan otro RP2040: `rp2040zero.py` de este repo.
+6. Checklist de la sección 11.
+
+### Qué copia y qué no
+
+| Copia | No copia (a propósito) |
+|---|---|
+| Paquetes manuales (`apt-mark showmanual`) + `sources.list` + i386 | `fstab` completo (UUIDs de `/`, EFI y swap son de cada máquina) |
+| Heroic (flatpak, reinstalado de Flathub) | `sunshine` / `nomachine` (`.deb` sueltos → `~/debs/` si se quieren) |
+| Cores libretro, `Skyscraper`, wrapper `emulationstation`, symlink `cemu` | `~/.cache`, shadercache de Steam |
+| Líneas de `fstab` del HDD + bind mounts de `roms2` | `~/.ssh` (identidad propia de cada máquina; sí agrega tus `authorized_keys`) |
+| Autologin, udev, `cpu-performance`, `x11vnc`, `sunshine` unit, `smb.conf` | Backups viejos, `~/no_usado`, `~/ES-DE`, AppImages `.OLD`, `ollama` |
+| **Todo `/home/daniel`** (configs, `.wine`, Steam, Heroic, `roms2`, saves, ES-DE, `es-bgm` parcheado) | Contraseña de Samba, pairing Bluetooth |

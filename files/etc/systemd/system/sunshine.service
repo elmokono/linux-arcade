@@ -1,0 +1,11 @@
+[Unit]
+Description=Sunshine Game Streaming Host
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/sunshine
+Restart=always
+User=daniel
+
+[Install]
+WantedBy=multi-user.target
