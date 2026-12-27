@@ -208,13 +208,16 @@ findmnt /mnt/hdd/roms/x68000 >/dev/null && echo "✔ x68000" || echo "✗ x68000
 # si no el kernel lo duerme y aparecen pausas al leer ROMs después de un rato sin uso.
 DISK=$(lsblk -no PKNAME "$(findmnt -no SOURCE /mnt/hdd)")
 if [ "$(lsblk -dno TRAN "/dev/$DISK")" = "usb" ]; then
-    USBDEV=$(udevadm info -q path -n "/dev/$DISK" | grep -oE '.*/[0-9]+-[0-9.]+' | tail -1)
+    # Subir por sysfs desde el disco hasta el dispositivo USB (el primero que tiene idVendor)
+    d="/sys$(udevadm info -q path -n "/dev/$DISK")"
+    while [ "$d" != /sys ] && [ ! -f "$d/idVendor" ]; do d=$(dirname "$d"); done
+    USBDEV="${d#/sys}"
     VID=$(cat "/sys$USBDEV/idVendor"); PID=$(cat "/sys$USBDEV/idProduct")
     echo "ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{idVendor}==\"$VID\", ATTR{idProduct}==\"$PID\", TEST==\"power/control\", ATTR{power/control}=\"on\"" \
         | sudo tee /etc/udev/rules.d/90-arcade-hdd-usb-no-autosuspend.rules >/dev/null
     echo on | sudo tee "/sys$USBDEV/power/control" >/dev/null
     echo "✔ HDD por USB ($VID:$PID): autosuspend desactivado"
-    echo "  driver: $(basename "$(readlink -f /sys/block/$DISK/device/../../../driver 2>/dev/null)" 2>/dev/null) (uas = modo rápido)"
+    echo "  driver: $(basename "$(readlink -f "/sys$USBDEV/$(basename "$USBDEV"):1.0/driver")") (uas = modo rápido)"
     echo "  velocidad: $(cat /sys$USBDEV/speed) Mbps (5000 = USB 3.0; 480 = USB 2.0, cambiar de puerto)"
 fi
 echo "Listo. Reiniciar ES-DE (o la máquina) para que vea las ROMs."
