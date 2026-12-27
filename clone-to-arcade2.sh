@@ -354,7 +354,7 @@ step_finalize() {
 
     log "es-bgm: parche de buffer (ya viene copiado en ~/.local, se verifica)"
     local pkg
-    pkg="$(python3 -c 'import bgm, os; print(os.path.dirname(bgm.__file__))' 2>/dev/null || true)"
+    pkg="$(PYGAME_HIDE_SUPPORT_PROMPT=1 python3 -c 'import bgm, os; print(os.path.dirname(bgm.__file__))' 2>/dev/null | tail -1 || true)"
     if [ -n "$pkg" ] && grep -q 'mixer.init(buffer=4096)' "$pkg/music_player.py"; then
         echo "  ✔ parcheado"
     elif [ -n "$pkg" ]; then
