@@ -16,6 +16,8 @@
 #     apt       repos + i386 + todos los paquetes manuales del arcade
 #     extras    flatpak Heroic, cores libretro, Skyscraper, wrapper de ES-DE
 #     etc       fstab (HDD + bind mounts), autologin, udev, servicios, samba, grupos
+#     match     purga el escritorio GNOME extra, servicios/archivos de /etc, plymouth, xpadneo,
+#               sunshine/nomachine — lo que dejó distinto la comparación arcade vs arcade2
 #     home      rsync de /home/daniel (~85 GB, la parte lenta; se puede re-correr, retoma)
 #     finalize  habilita servicios, deshabilita display managers, chequeos finales
 #
@@ -78,6 +80,8 @@ no_sleep() {
         | sudo tee /etc/systemd/logind.conf.d/90-arcade-no-sleep.conf >/dev/null
     sudo systemctl stop gdm3 lightdm 2>/dev/null || true
     sudo systemctl disable gdm3 lightdm 2>/dev/null || true
+    # Kiosko sin escritorio: arranca en consola (tty1 autologin → startx → openbox + ES-DE), igual que el arcade.
+    sudo systemctl set-default multi-user.target >/dev/null
 }
 
 step_apt() {
@@ -232,6 +236,76 @@ EOF
     warn "En otra placa los puertos cambian: ver REBUILD.md §12 para ajustarla."
 }
 
+# Deja el sistema igual al arcade en lo que `apt` + `etc` no cubren. Salió de comparar las dos
+# máquinas (servicios, /etc archivo por archivo, paquetes) después del primer clonado real.
+step_match() {
+    local tmp f V=v0.11-pre-1-ge159faa
+    log "Paquetes de escritorio que el arcade NO tiene (GNOME completo, LibreOffice, Evolution...)"
+    # El instalador de Debian deja task-gnome-desktop si no se desmarca "Debian desktop environment".
+    # Se purga solo lo que el arcade no tiene instalado, sin tocar drivers propios de esta placa.
+    tmp="$(mktemp -d)"
+    $SSH "$SRC" 'dpkg -l | awk "/^ii/{print \$2}" | sed "s/:amd64//"' | LC_ALL=C sort > "$tmp/src"
+    dpkg -l | awk '/^ii/{print $2}' | sed 's/:amd64//' | LC_ALL=C sort > "$tmp/me"
+    apt-cache depends --installed --recurse --no-recommends --no-suggests --no-conflicts --no-breaks \
+        --no-replaces --no-enhances amd64-microcode firmware-amd-graphics xserver-xorg-video-amdgpu \
+        mesa-va-drivers mesa-vdpau-drivers radeontop vainfo vulkan-tools sudo linux-image-amd64 \
+        linux-headers-amd64 dkms 2>/dev/null | grep -v '^ ' | sed 's/:amd64//' | LC_ALL=C sort -u > "$tmp/keep"
+    LC_ALL=C comm -13 "$tmp/src" "$tmp/me" | LC_ALL=C comm -23 - "$tmp/keep" \
+        | grep -vE '^(linux-(image|headers)|.*:i386$)' > "$tmp/purge" || true
+    if [ -s "$tmp/purge" ]; then
+        # Seguridad: si la purga arrastrara algo que el arcade SÍ tiene, no hacer nada.
+        sudo apt-get -s purge $(cat "$tmp/purge") | awk '/^Purg/{print $2}' | sed 's/:amd64//' \
+            | LC_ALL=C sort | LC_ALL=C comm -12 - "$tmp/src" > "$tmp/clash"
+        if [ -s "$tmp/clash" ]; then
+            warn "No purgo: arrastraría paquetes que el arcade tiene: $(tr '\n' ' ' < "$tmp/clash")"
+        else
+            sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y $(cat "$tmp/purge")
+        fi
+    else
+        echo "  ✔ nada que purgar"
+    fi
+    rm -rf "$tmp"
+
+    log "Servicios deshabilitados en el arcade → deshabilitados acá"
+    for f in cups cups-browsed input-remapper-daemon ModemManager samba-ad-dc winbind blueman-mechanism; do
+        sudo systemctl disable --now "$f" 2>/dev/null || true
+    done
+    sudo rm -f /etc/xdg/autostart/input-remapper-autoload.desktop   # openbox lo correría al iniciar
+
+    log "/etc sueltos que difieren del default de Debian"
+    for f in /etc/lightdm/lightdm.conf /etc/X11/default-display-manager /etc/ImageMagick-7/policy.xml \
+             /etc/plymouth/plymouthd.conf /etc/modprobe.d/bluetooth.conf /etc/modprobe.d/xpadneo.conf; do
+        pull_file "$f"
+    done
+
+    log "Pantalla de arranque: plymouth aurorav1 + GRUB silencioso"
+    mkdir -p ~/.cache/stage && rsync -a -e "$RSYNC_SSH" "$SRC:/usr/share/plymouth/themes/aurorav1" ~/.cache/stage/
+    sudo rsync -a --chown=root:root ~/.cache/stage/aurorav1 /usr/share/plymouth/themes/
+    sudo sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=0 systemd.show_status=false"/' /etc/default/grub
+    sudo plymouth-set-default-theme aurorav1
+    sudo update-initramfs -u -k all
+    sudo update-grub
+
+    log "xpadneo (driver de mandos Xbox por Bluetooth) vía DKMS para el kernel de esta máquina"
+    # En el arcade está compilado solo para 6.12.73: con el kernel actual (.74) NO carga. Acá se
+    # compila con linux-headers-amd64 (metapaquete) para que DKMS lo recompile en cada kernel nuevo.
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y linux-headers-amd64 dkms
+    rsync -a -e "$RSYNC_SSH" "$SRC:/usr/src/hid-xpadneo-$V" ~/.cache/stage/
+    sudo rsync -a --chown=root:root ~/.cache/stage/hid-xpadneo-$V /usr/src/
+    sudo dkms status hid-xpadneo/$V 2>/dev/null | grep -q . || sudo dkms add hid-xpadneo/$V
+    sudo dkms install hid-xpadneo/$V -k "$(uname -r)" || warn "xpadneo no compiló"
+
+    log "Sunshine + NoMachine (instalados pero deshabilitados, como en el arcade)"
+    mkdir -p ~/debs
+    [ -f ~/debs/sunshine.deb ] || curl -fsSL -o ~/debs/sunshine.deb \
+        https://github.com/LizardByte/Sunshine/releases/download/v2025.924.154138/sunshine-debian-trixie-amd64.deb
+    [ -f ~/debs/nomachine.deb ] || rsync -a -e "$RSYNC_SSH" \
+        "$SRC:/home/daniel/Downloads/nomachine_9.4.14_1_amd64.deb" ~/debs/nomachine.deb
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ~/debs/sunshine.deb ~/debs/nomachine.deb
+    sudo systemctl disable --now nxserver sunshine 2>/dev/null || true
+    rm -rf ~/.cache/stage
+}
+
 step_home() {
     log "rsync de /home/daniel desde $SRC (la parte larga — se puede cortar y re-correr)"
     $SSH "$SRC" 'pgrep -x es-de >/dev/null && echo "  (ES-DE está corriendo en el arcade — no pasa nada, solo puede quedar algún log a medias)"' || true
@@ -272,7 +346,7 @@ step_finalize() {
     log "Servicios"
     no_sleep
     sudo systemctl enable cpu-performance.service x11vnc.service smbd nmbd ssh
-    # sunshine / nxserver / ollama: deshabilitados en el arcade, igual acá.
+    # sunshine / nxserver: instalados y deshabilitados (paso match). ollama: no se clona (sin uso).
 
     log "Wine: no mostrar diálogo de crash (ya viene en ~/.wine copiado, se reaplica por las dudas)"
     WINEPREFIX=/home/daniel/.wine timeout 60 wine reg add 'HKEY_CURRENT_USER\Software\Wine\WineDbg' \
@@ -303,12 +377,12 @@ step_finalize() {
     echo "  - Reiniciar: tiene que llegar solo a ES-DE"
 }
 
-ALL=(keys apt extras etc home finalize)
+ALL=(keys apt extras etc match home finalize)
 STEPS=("$@")
 [ ${#STEPS[@]} -gt 0 ] || STEPS=("${ALL[@]}")
 for s in "${STEPS[@]}"; do
     case "$s" in
-        keys|apt|extras|etc|home|finalize) "step_$s" ;;
+        keys|apt|extras|etc|match|home|finalize) "step_$s" ;;
         *) die "Paso desconocido: $s (válidos: ${ALL[*]})" ;;
     esac
 done

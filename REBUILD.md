@@ -999,12 +999,13 @@ que arranque igual mientras el disco no esté conectado. Lo que sí viaja es lo 
      **`ARCADE2`**.
    - Contraseña de root **vacía** → así el instalador le da `sudo` a daniel directamente.
    - En "Software selection": desmarcar todo el escritorio, dejar solo **SSH server** + utilidades
-     estándar (el script instala después exactamente los paquetes del arcade, Cinnamon/GNOME
-     incluido).
+     estándar (el script instala después exactamente los paquetes del arcade). Si quedó marcado
+     el escritorio, el paso `match` purga lo que el arcade no tiene (GNOME completo, LibreOffice,
+     Evolution...).
    - Con el HDD de ROMs **desconectado** durante la instalación, para no formatearlo por error.
 2. Desde la PC: `scp clone-to-arcade2.sh daniel@arcade2:~/` (o copiarlo en un USB).
 3. En arcade2: `chmod +x clone-to-arcade2.sh && ./clone-to-arcade2.sh`
-   (corre todos los pasos: `keys apt extras etc home finalize`; se pueden pasar sueltos, ej.
+   (corre todos los pasos: `keys apt extras etc match home finalize`; se pueden pasar sueltos, ej.
    `./clone-to-arcade2.sh home`). Si `arcade` no resuelve: `SRC=daniel@192.168.0.195 ./clone-to-arcade2.sh`.
    El paso `keys` pide la contraseña del arcade una vez (y la de sudo del arcade si hay que
    instalarle `rsync`, que no venía instalado).
@@ -1049,6 +1050,28 @@ que arranque igual mientras el disco no esté conectado. Lo que sí viaja es lo 
   montaje subido a 30 s (USB se detecta más tarde). `~/activar-hdd.sh` además desactiva el
   autosuspend USB de ese adaptador (regla udev `90-arcade-hdd-usb-no-autosuspend.rules`) y muestra
   si negoció `uas` y USB 3.0 (5000 Mbps). Usar un puerto azul.
+- **Comparación final arcade vs arcade2** (servicios, timers, crons, `/etc` archivo por archivo con
+  md5, paquetes): de ahí salió el paso `match`. Diferencias que encontró:
+  - arcade2 arrancaba en `graphical.target`; el arcade usa **`multi-user.target`** (consola → tty1
+    autologin → `startx` → openbox + ES-DE, nunca un escritorio). `no_sleep()` ahora lo fija.
+  - 144 paquetes de más (`task-gnome-desktop` del instalador) y servicios que en el arcade están
+    deshabilitados (cups, cups-browsed, ModemManager, input-remapper, samba-ad-dc, winbind).
+    `/etc/xdg/autostart/input-remapper-autoload.desktop` se borra: openbox lo ejecutaría.
+  - Archivos de `/etc` cambiados a mano en el arcade: `lightdm.conf` (autologin),
+    `X11/default-display-manager`, `ImageMagick-7/policy.xml`, `plymouth/plymouthd.conf`,
+    `modprobe.d/bluetooth.conf` (`disable_ertm=1`) y `modprobe.d/xpadneo.conf`.
+  - Pantalla de arranque: tema plymouth **`aurorav1`** (`/usr/share/plymouth/themes/aurorav1`) y
+    `GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=0 systemd.show_status=false"`.
+  - **xpadneo** (Xbox por Bluetooth, DKMS en `/usr/src/hid-xpadneo-v0.11-pre-1-ge159faa`): ⚠️ en el
+    arcade está compilado solo para el kernel 6.12.73 y el que corre es 6.12.74 → **no carga**.
+    Arreglo en el arcade: `sudo apt install linux-headers-amd64 && sudo dkms autoinstall`. En
+    arcade2 se compila con `linux-headers-amd64`, así DKMS lo rehace en cada kernel nuevo.
+  - Sunshine (misma versión, bajada de GitHub) y NoMachine (`.deb` de `~/Downloads` del arcade):
+    instalados y **deshabilitados**, igual que en el arcade.
+  - Queda distinto a propósito: `ollama` (sin uso), sleep enmascarado, config wifi propia, binds
+    de `roms2` comentados hasta conectar el HDD, kernel más nuevo en arcade2.
+  - No se pudo comparar (requiere sudo en el arcade): `crontab` de root, `/etc/sudoers`,
+    `/etc/polkit-1/rules.d`.
 - **Gotcha `pkill -f` por SSH:** `ssh host 'pkill -f patrón'` se mata a sí mismo si el patrón
   aparece en la línea de comando del propio `bash -c` remoto (exit 255 sin salida). Usar
   `pkill -f "[p]atrón"` o anclar con `^/bin/bash /ruta/script`.
@@ -1066,7 +1089,7 @@ que arranque igual mientras el disco no esté conectado. Lo que sí viaja es lo 
 | Copia | No copia (a propósito) |
 |---|---|
 | Paquetes manuales (`apt-mark showmanual`) + `sources.list` + i386 | `fstab` completo (UUIDs de `/`, EFI y swap son de cada máquina) |
-| Heroic (flatpak, reinstalado de Flathub) | `sunshine` / `nomachine` (`.deb` sueltos → `~/debs/` si se quieren) |
+| Heroic (flatpak, reinstalado de Flathub); `sunshine` + `nomachine` (deshabilitados) | `ollama` |
 | Cores libretro, `Skyscraper`, wrapper `emulationstation`, symlink `cemu` | `~/.cache`, shadercache de Steam |
 | Líneas de `fstab` del HDD + bind mounts de `roms2` | `~/.ssh` (identidad propia de cada máquina; sí agrega tus `authorized_keys`) |
 | Autologin, udev, `cpu-performance`, `x11vnc`, `sunshine` unit, `smb.conf` | Backups viejos, `~/no_usado`, `~/ES-DE`, AppImages `.OLD`, `ollama` |
