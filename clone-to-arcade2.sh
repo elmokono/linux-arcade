@@ -69,7 +69,19 @@ step_keys() {
     echo "  ✔ rsync OK"
 }
 
+no_sleep() {
+    # Kiosko: nunca suspender. Sin esto, al instalar GNOME arranca gdm3 y su greeter suspende la
+    # máquina a los ~20 min sin uso — cortó el wifi en medio de la instalación de paquetes.
+    sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target >/dev/null
+    sudo install -d /etc/systemd/logind.conf.d
+    printf '[Login]\nHandleSuspendKey=ignore\nHandleHibernateKey=ignore\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nIdleAction=ignore\n' \
+        | sudo tee /etc/systemd/logind.conf.d/90-arcade-no-sleep.conf >/dev/null
+    sudo systemctl stop gdm3 lightdm 2>/dev/null || true
+    sudo systemctl disable gdm3 lightdm 2>/dev/null || true
+}
+
 step_apt() {
+    no_sleep
     log "Repositorios APT (contrib/non-free) + i386"
     pull_file /etc/apt/sources.list
     # El instalador de trixie puede dejar las fuentes en formato deb822; evitar duplicados.
@@ -81,7 +93,10 @@ step_apt() {
 
     log "Paquetes manuales del arcade"
     # sunshine y nomachine son .deb sueltos (no vienen de Debian) — van aparte, ver abajo.
-    $SSH "$SRC" 'apt-mark showmanual' | grep -vxE 'sunshine|nomachine' > /tmp/arcade-pkgs.txt
+    # linux-image/headers-<versión>: atados a un kernel puntual que puede ya no estar en el repo
+    # (el metapaquete linux-image-amd64 / linux-headers-amd64 sí se instala y trae el actual).
+    $SSH "$SRC" 'apt-mark showmanual' \
+        | grep -vxE 'sunshine|nomachine|linux-(image|headers)-[0-9].*' > /tmp/arcade-pkgs.txt
     echo "  $(wc -l < /tmp/arcade-pkgs.txt) paquetes"
     # steam pide aceptar licencia interactivamente
     echo steam steam/question select "I AGREE" | sudo debconf-set-selections
@@ -94,6 +109,27 @@ step_apt() {
                 || warn "no se pudo instalar: $p"
         done < /tmp/arcade-pkgs.txt
     fi
+
+    # El arcade original es Intel (N95). Si la máquina nueva tiene GPU AMD, sumar sus drivers
+    # (los de Intel que vienen en la lista no molestan, simplemente no se usan).
+    if lspci | grep -qiE 'VGA.*(AMD|ATI)'; then
+        log "GPU AMD detectada — firmware + drivers Mesa/VA-API/Vulkan de AMD"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y firmware-amd-graphics \
+            xserver-xorg-video-amdgpu mesa-va-drivers mesa-vdpau-drivers mesa-vulkan-drivers \
+            mesa-vulkan-drivers:i386 libgl1-mesa-dri:i386 mesa-va-drivers:i386 \
+            amd64-microcode radeontop vainfo vulkan-tools
+    fi
+
+    # Wifi Realtek rtw88 (RTL8822CE/8821CE): sin ahorro de energía ni ASPM — causas clásicas de
+    # cortes y lentitud con estas placas. Toma efecto en el próximo reinicio.
+    if lspci | grep -qiE 'Network controller.*Realtek'; then
+        log "Wifi Realtek: sin powersave ni ASPM (efectivo al reiniciar)"
+        printf '[connection]\nwifi.powersave = 2\n' \
+            | sudo tee /etc/NetworkManager/conf.d/90-arcade-wifi-powersave-off.conf >/dev/null
+        printf 'options rtw88_pci disable_aspm=y\noptions rtw88_core disable_lps_deep=y\n' \
+            | sudo tee /etc/modprobe.d/90-arcade-rtw88.conf >/dev/null
+    fi
+    no_sleep   # gdm3 recién instalado arranca solo: volver a apagarlo
 
     log "Paquetes .deb fuera de Debian (opcionales, deshabilitados en el arcade)"
     shopt -s nullglob
@@ -139,17 +175,48 @@ step_etc() {
         sudo tee -a /etc/fstab >/dev/null <<'EOF'
 
 #hdd (disco de ROMs, movido desde el arcade original)
-UUID=833c22e5-5fe7-4bb8-be90-ee1faa9302b4 /mnt/hdd ext4 defaults,nofail,x-systemd.device-timeout=10s 0 2
+UUID=833c22e5-5fe7-4bb8-be90-ee1faa9302b4 /mnt/hdd ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2
 
 #roms (viven en el disco del sistema, se ven dentro de /mnt/hdd/roms)
-/home/daniel/roms2/fbneo /mnt/hdd/roms/fbneo none bind,nofail,x-systemd.requires-mounts-for=/mnt/hdd 0 0
-/home/daniel/roms2/x68000 /mnt/hdd/roms/x68000 none bind,nofail,x-systemd.requires-mounts-for=/mnt/hdd 0 0
+#  COMENTADAS hasta conectar el HDD — activarlas con ~/activar-hdd.sh
+#BIND /home/daniel/roms2/fbneo /mnt/hdd/roms/fbneo none bind,nofail,x-systemd.requires-mounts-for=/mnt/hdd 0 0
+#BIND /home/daniel/roms2/x68000 /mnt/hdd/roms/x68000 none bind,nofail,x-systemd.requires-mounts-for=/mnt/hdd 0 0
 EOF
-        echo "  ✔ líneas agregadas"
+        echo "  ✔ líneas agregadas (binds de roms2 comentados hasta conectar el HDD)"
     else
         echo "  ✔ ya estaba"
     fi
     sudo mkdir -p /mnt/hdd
+
+    cat > /home/daniel/activar-hdd.sh <<'EOF'
+#!/bin/bash
+# Correr UNA VEZ después de conectar el HDD de ROMs a esta máquina.
+set -e
+sudo mount -a
+mountpoint -q /mnt/hdd || { echo "El HDD no está montado en /mnt/hdd (¿conectado? ver lsblk -f)"; exit 1; }
+sudo sed -i 's|^#BIND ||' /etc/fstab
+sudo systemctl daemon-reload
+sudo mount -a
+findmnt /mnt/hdd/roms/fbneo  >/dev/null && echo "✔ fbneo"  || echo "✗ fbneo no montó"
+findmnt /mnt/hdd/roms/x68000 >/dev/null && echo "✔ x68000" || echo "✗ x68000 no montó"
+
+# Si el HDD está por USB (adaptador USB-SATA): desactivar el autosuspend USB de ESE adaptador,
+# si no el kernel lo duerme y aparecen pausas al leer ROMs después de un rato sin uso.
+DISK=$(lsblk -no PKNAME "$(findmnt -no SOURCE /mnt/hdd)")
+if [ "$(lsblk -dno TRAN "/dev/$DISK")" = "usb" ]; then
+    USBDEV=$(udevadm info -q path -n "/dev/$DISK" | grep -oE '.*/[0-9]+-[0-9.]+' | tail -1)
+    VID=$(cat "/sys$USBDEV/idVendor"); PID=$(cat "/sys$USBDEV/idProduct")
+    echo "ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{idVendor}==\"$VID\", ATTR{idProduct}==\"$PID\", TEST==\"power/control\", ATTR{power/control}=\"on\"" \
+        | sudo tee /etc/udev/rules.d/90-arcade-hdd-usb-no-autosuspend.rules >/dev/null
+    echo on | sudo tee "/sys$USBDEV/power/control" >/dev/null
+    echo "✔ HDD por USB ($VID:$PID): autosuspend desactivado"
+    echo "  driver: $(basename "$(readlink -f /sys/block/$DISK/device/../../../driver 2>/dev/null)" 2>/dev/null) (uas = modo rápido)"
+    echo "  velocidad: $(cat /sys$USBDEV/speed) Mbps (5000 = USB 3.0; 480 = USB 2.0, cambiar de puerto)"
+fi
+echo "Listo. Reiniciar ES-DE (o la máquina) para que vea las ROMs."
+EOF
+    chmod +x /home/daniel/activar-hdd.sh
+    echo "  ✔ ~/activar-hdd.sh"
     sudo systemctl daemon-reload
 
     log "Autologin tty1, udev, servicios, samba"
@@ -168,6 +235,9 @@ EOF
 step_home() {
     log "rsync de /home/daniel desde $SRC (la parte larga — se puede cortar y re-correr)"
     $SSH "$SRC" 'pgrep -x es-de >/dev/null && echo "  (ES-DE está corriendo en el arcade — no pasa nada, solo puede quedar algún log a medias)"' || true
+    # Steam: se copia el cliente, login, userdata y compatdata (prefijos de Proton = saves locales),
+    # pero NO los juegos (common/ + appmanifest_*.acf, ~30 GB): se reinstalan desde Steam y reusan
+    # su compatdata. Sin los .acf, Steam los muestra como "no instalados" en vez de "corruptos".
     # Excluidos: caches regenerables, backups viejos, AppImages viejos, carpetas sin uso,
     # identidad SSH propia de cada máquina, y archivos de sesión X.
     rsync -aHAX --info=progress2 --partial --numeric-ids -e "$RSYNC_SSH" \
@@ -187,6 +257,10 @@ step_home() {
         --exclude='/ES-DE/' \
         --exclude='/Applications/*.OLD' \
         --exclude='/.steam/debian-installation/steamapps/shadercache/' \
+        --exclude='/.steam/debian-installation/steamapps/common/' \
+        --exclude='/.steam/debian-installation/steamapps/appmanifest_*.acf' \
+        --exclude='/.steam/debian-installation/steamapps/downloading/' \
+        --exclude='/.steam/debian-installation/steamapps/temp/' \
         --exclude='/.local/share/Trash/' \
         "$SRC:/home/daniel/" /home/daniel/
     # known_hosts del arcade sí sirve (mismas máquinas de la red), sin pisar el propio
@@ -196,7 +270,7 @@ step_home() {
 
 step_finalize() {
     log "Servicios"
-    sudo systemctl disable gdm3 lightdm 2>/dev/null || true
+    no_sleep
     sudo systemctl enable cpu-performance.service x11vnc.service smbd nmbd ssh
     # sunshine / nxserver / ollama: deshabilitados en el arcade, igual acá.
 

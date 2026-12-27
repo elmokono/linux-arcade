@@ -1008,7 +1008,50 @@ que arranque igual mientras el disco no esté conectado. Lo que sí viaja es lo 
    `./clone-to-arcade2.sh home`). Si `arcade` no resuelve: `SRC=daniel@192.168.0.195 ./clone-to-arcade2.sh`.
    El paso `keys` pide la contraseña del arcade una vez (y la de sudo del arcade si hay que
    instalarle `rsync`, que no venía instalado).
-4. Apagar el arcade original, **pasar el HDD** al arcade2, arrancar y verificar `/mnt/hdd`.
+   Si al instalar se le puso contraseña a root, `daniel` **no** queda en `sudo`. Arreglarlo antes
+   (desde la PC; `su -` con guion, si no el PATH de root no incluye `/usr/sbin` y falla `usermod`):
+   ```powershell
+   ssh -t daniel@arcade2 "su - -c 'usermod -aG sudo daniel && echo \"daniel ALL=(ALL) NOPASSWD:ALL\" > /etc/sudoers.d/90-clone-temp && chmod 440 /etc/sudoers.d/90-clone-temp'"
+   ```
+   (el `NOPASSWD` es para que el script corra desatendido; borrar
+   `/etc/sudoers.d/90-clone-temp` al terminar).
+   Para que no dependa de la sesión SSH, lanzarlo desacoplado y seguir el log:
+   `setsid nohup ./clone-to-arcade2.sh > ~/clone.log 2>&1 < /dev/null &` + `tail -f ~/clone.log`.
+4. Apagar el arcade original, **pasar el HDD** al arcade2, arrancar y correr **`~/activar-hdd.sh`**
+   (lo crea el paso `etc`): monta `/mnt/hdd` y recién ahí activa en `fstab` los bind mounts de
+   `~/roms2` (`fbneo`, `x68000`), que quedan comentados con `#BIND` mientras el HDD no está.
+
+**Gotchas encontrados en el primer clonado (2026-12, arcade2):**
+- **Suspensión:** al instalar los paquetes de escritorio arranca `gdm3`, y su greeter suspende la
+  máquina a los ~20 min sin uso → se cortó el wifi en plena instalación. El script ahora enmascara
+  `sleep/suspend/hibernate.target`, pone `logind` en `ignore` (`/etc/systemd/logind.conf.d/90-arcade-no-sleep.conf`)
+  y apaga gdm3/lightdm antes y después de instalar. arcade2 queda **siempre encendido**.
+- **Headers de kernel viejos:** `apt-mark showmanual` del arcade incluye
+  `linux-headers-6.12.73+deb13-amd64`, que ya no existe en el repo y hacía fallar el `apt install`
+  en bloque. El script filtra los `linux-(image|headers)-<versión>`; los metapaquetes traen el actual.
+- **Hardware distinto:** arcade2 es AMD (Ryzen 3 5400U, Radeon Vega, 16 GB) y el arcade es Intel N95.
+  El script detecta GPU AMD e instala `firmware-amd-graphics`, `xserver-xorg-video-amdgpu`,
+  `mesa-va-drivers` y Vulkan/GL i386. Cemu guarda el UUID de la GPU en `settings.xml`: si no arranca
+  o usa la GPU equivocada, re-elegirla en Options → Graphics.
+- `arcade` no resuelve por nombre desde un Debian recién instalado (sin mDNS): usar
+  `SRC=daniel@<ip del arcade>`.
+- **Steam:** el paso `home` copia cliente, login, `userdata` y `compatdata` (prefijos Proton con
+  saves locales), pero **no los juegos** (`steamapps/common` + `appmanifest_*.acf`, ~30 GB): se
+  reinstalan desde Steam y reusan su `compatdata`. Copia total del home: ~60 GB.
+- **Velocidad:** wifi → wifi por el mismo AP de 5 GHz dio ~6-7 MB/s (≈2,5 h para el home). El
+  cuello de botella es el wifi del arcade original (RTL8821CE 1x1, señal 62%). En arcade2 la ruta
+  por defecto se fuerza a wifi (`ipv4.route-metric 50` en `CASA-ALT`, 700 en el cable) porque su
+  cable va a un router de 2.4 GHz más lento.
+- **Progreso en la pantalla del arcade:** `tools/clone-osd.sh` + `tools/clone-osd-gtk.py` (barra
+  encima de ES-DE con GB copiados, velocidad y tiempo restante). Ojo: `yad --on-top` queda debajo
+  de ES-DE en fullscreen con Openbox; hace falta una ventana POPUP (override-redirect) de GTK.
+- **HDD por adaptador USB-SATA (UGREEN):** mismo UUID → el `fstab` funciona igual; timeout de
+  montaje subido a 30 s (USB se detecta más tarde). `~/activar-hdd.sh` además desactiva el
+  autosuspend USB de ese adaptador (regla udev `90-arcade-hdd-usb-no-autosuspend.rules`) y muestra
+  si negoció `uas` y USB 3.0 (5000 Mbps). Usar un puerto azul.
+- **Gotcha `pkill -f` por SSH:** `ssh host 'pkill -f patrón'` se mata a sí mismo si el patrón
+  aparece en la línea de comando del propio `bash -c` remoto (exit 255 sin salida). Usar
+  `pkill -f "[p]atrón"` o anclar con `^/bin/bash /ruta/script`.
 5. Pendientes manuales que el script no puede hacer:
    - `sudo smbpasswd -a daniel` (sección 9).
    - Ajustar la regla udev a los puertos USB de la placa nueva (sección 10.8).
